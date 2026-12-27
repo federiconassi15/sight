@@ -1,10 +1,11 @@
 """Model adapters and camera-independent finger geometry."""
 
-from collections import deque
+from time import monotonic
 
 import numpy as np
 
 import acceleration as gpu
+import digits
 from tracking import Objects, TrackedPose
 
 
@@ -101,6 +102,10 @@ class HandFrames(list):
     def __init__(self):
         super().__init__()
         self.world = {}
+        self.ids = []
+        self.confidence = []
+        self.counts = []
+        self.motion = []
 
 
 class HandPipeline:
@@ -112,9 +117,9 @@ class HandPipeline:
         self.disabled = False
 
     def __call__(self, frame):
-        poses = self.predict(frame)
+        poses = list(self.predict(frame))
         refinements = []
-        for p, s in poses:
+        for index, (p, s) in enumerate(poses):
             xyz = None
             label = (0, 0.0)
             if not self.disabled and np.mean(s) > 0.32:
@@ -125,6 +130,13 @@ class HandPipeline:
                         self.model = World(self.accelerated)
                     xyz = self.model(frame, p)
                     label = self.model.label
+                    if xyz is not None and self.model.confidence > 0.85:
+                        delta = self.model.refined - p
+                        close = np.linalg.norm(delta, axis=1) < 0.32 * distance(
+                            p[0], p[9]
+                        )
+                        weight = close * np.clip(0.65 - s, 0, 0.44)
+                        poses[index] = (p + weight[:, None] * delta, s)
                 except Exception as exc:  # noqa: BLE001 - keep basic tracking if optional model fails
                     print("3D hands unavailable:", exc, flush=True)
                     self.disabled = True
@@ -135,37 +147,73 @@ class HandPipeline:
 class Hands:
     def __init__(self):
         self.tracks = []
+        self.serial = 0
+        self.profile = None
+        self.check = 0
 
     def update(self, poses, refinements=None):
-        old = self.tracks.copy()
-        self.tracks = []
+        now = monotonic()
+        if now >= self.check:
+            self.check = now + 1
+            if digits.PROFILE.exists():
+                try:
+                    v = np.load(digits.PROFILE)
+                    if v.shape == (5, 5) and np.isfinite(v).all():
+                        self.profile = v
+                except (ValueError, OSError):
+                    pass
         result = HandFrames()
-        for idx_pose, (p, s) in enumerate(poses):
+        matches = digits.associate(poses, self.tracks, now)
+        self.tracks = [track for track in self.tracks if now - track.stamp < 0.32]
+        for i, (p, s) in enumerate(poses):
             if np.mean(s) < 0.32:
                 continue
+            track = matches.get(i)
+            if track is None:
+                self.serial += 1
+                track = digits.Track(self.serial, p.copy(), now)
+                self.tracks.append(track)
+            p, s, hidden = track.update(p, s, now)
+            history = track.history
             bits = fingers(p) if min(s[[0, 4, 8, 12, 16, 20]]) > 0.20 else None
+            confidence = np.clip(s[1:].reshape(5, 4).mean(1), 0, 1)
+            confidence[hidden[1:].reshape(5, 4).any(1)] *= 0.4
+            count = None
             if refinements:
-                xyz, label = refinements[idx_pose]
+                xyz, label = refinements[i]
                 if xyz is not None:
-                    result.world[len(result)] = xyz
-                    bits = fused(bits, xyz, label)
-            history = deque(maxlen=3)
-            if old:
-                idx = min(range(len(old)), key=lambda i: distance(p[0], old[i][0]))
-                if distance(p[0], old[idx][0]) < max(45, distance(p[0], p[9])):
-                    history = old.pop(idx)[1]
-            if (
-                bits is not None
-                and history
-                and history[-1] is not None
-                and sum(a != b for a, b in zip(bits, history[-1])) >= 2
-            ):
-                history.clear()
+                    prob, valid = digits.scores(xyz, self.profile)
+                    if valid[1]:
+                        result.world[len(result)] = xyz
+                    count = int((prob > 0.5).sum()) if valid.all() else None
+                    confidence *= np.where(valid, 0.55 + 0.45 * abs(2 * prob - 1), 0.2)
+                    if bits is not None:
+                        vote = list(fused(bits, xyz, label))
+                        for j in range(5):
+                            if not valid[j]:
+                                vote[j] = bits[j]
+                            elif (
+                                confidence[j] > 0.4
+                                and vote[j] != bits[j]
+                                and abs(prob[j] - 0.5) > 0.48
+                            ):
+                                vote[j] = bool(prob[j] > 0.5)
+                        bits = tuple(vote)
+            if bits is not None and history and history[-1] is not None:
+                bits = tuple(
+                    history[-1][j] if confidence[j] < 0.24 else v
+                    for j, v in enumerate(bits)
+                )
+                if sum(a != b for a, b in zip(bits, history[-1])) >= 2:
+                    history.clear()
             history.append(bits)
             if bits is not None and len(history) == 3 and None not in history:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
-            self.tracks.append((p[0], history))
             result.append((p, s, bits))
+            result.ids.append(track.uid)
+            result.confidence.append(confidence)
+            result.counts.append(count)
+            result.motion.append(track.motion(max(15, distance(p[0], p[9]))))
         return result
 
 
@@ -181,12 +229,14 @@ def pose_adapter(model, limit):
 
 def load(kind, args):
     accelerated = gpu.use_gpu(args)
+    if kind == "objects":
+        from products import Dual
     if kind == "objects" and accelerated:
         if args.weights and args.weights != "yoloe-26s-seg-pf.pt":
             raise ValueError("GPU plans require the built-in YOLOE weights")
         if args.size not in (None, 512, 640):
             raise ValueError("GPU sizes are 512 or 640")
-        return Objects(gpu.object_predictor(args), args)
+        return Objects(Dual(gpu.object_predictor(args), args, True), args)
     if kind == "objects":
         import torch
         from ultralytics import YOLOE
@@ -214,7 +264,7 @@ def load(kind, args):
                 for row in output.boxes.data.cpu().numpy()
             ]
 
-        return Objects(detect, args)
+        return Objects(Dual(detect, args, False), args)
     if accelerated:
         predict = pose_adapter(gpu.pose_models(kind), 3 if kind == "body" else 2)
         if kind == "body":

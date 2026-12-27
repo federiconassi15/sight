@@ -150,11 +150,13 @@ def holding(objects, p, bits):
     return min(choices, key=lambda a: a[0])[1] if choices else None
 
 
-def ring(im, pt, obj=None):
+def ring(im, pt, obj=None, uncertainty=None):
     # Clip the entire glow and circumference to the selected foreground.
     h, w = im.shape[:2]
     x, y = map(round, pt)
     radius = 12 if obj is None else int(np.clip(np.sqrt(area(obj.box)) * 0.095, 9, 42))
+    if uncertainty is not None:
+        radius = int(np.clip(uncertainty * np.hypot(w, h), 8, 42))
     a, b, c, e = (0, 0, w, h) if obj is None else obj.box
     l, t = max(0, a, x - radius - 4), max(0, b, y - radius - 4)
     r, s = min(w, c, x + radius + 5), min(h, e, y + radius + 5)

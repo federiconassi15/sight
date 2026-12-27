@@ -39,7 +39,7 @@ Press O or click READ TEXT. Drag over the lettering or press Space to scan the e
 
 ### Pointing
 
-Screen pointing uses a new profile. The previous five-point calibration is ignored. For best results keep the camera fixed near the display and use the same hand, seating position and window size for calibration and normal use.
+Screen pointing uses a new profile. Each camera source now has separate left and right profiles. Run P again after this update. For best results keep the camera fixed near the display and use the same hand, seating position and window size for calibration and normal use.
 
 1. Press **P**. Extend your index finger toward the cross, with the other fingers curled and wrist in view. Keep your aiming hand still and use the other hand for Space.
 2. When the cross turns green press **Space**. Follow nine markers across the video. Backspace repeats the previous marker and P cancels.
@@ -47,13 +47,26 @@ Screen pointing uses a new profile. The previous five-point calibration is ignor
 
 Sight learns from image position, wrist, palm scale and 3D index direction. It compares prediction errors when leaving each marker out and penalizes shaky signals. Calibration ignores repeated copies of the same hand measurement. The live cursor filters small movements and responds faster to larger ones. The ring location is independent of object detections. Green indicates a matching object. Amber means the cursor has no match. Right click can restrict selection to a single object. C releases it.
 
-**V** switches explicitly between calibrated screen aim and sideways scene targeting. Sideways mode estimates where a finger extended across the camera view meets an object. Screen aim is the default. Profiles are kept locally per camera source. A changed aspect ratio requires recalibration. Press P again after moving the camera or switching hands.
+**V** switches explicitly between calibrated screen aim and sideways scene targeting. Sideways mode estimates where a finger extended across the camera view meets an object. Screen aim is the default. Profiles are kept locally per camera source. A changed aspect ratio requires recalibration. Press P again after moving the camera.
 
-The [OpenCV Zoo hand model](https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe) predicts wrist-relative 3D joints from rotated RTM hand crops. Each refinement uses the same frame as the 2D joints. A MediaPipe gesture embedding and classifier complement finger bend, reach and thumb spread. Forward gestures use a calibrated projection of the index ray onto the video. Sideways gestures estimate the middle of the ray's intersection with a foreground region. The tint and ring are drawn on the live video and clipped to a GrabCut foreground estimate when available, otherwise to the box. This is a monocular estimate. A hidden fingertip, clutter, mirrors or overlapping objects can cause misses. Depth is displayed as a relative range for the selected item. It does not measure a physical ray intersection.
+The [OpenCV Zoo hand model](https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe) predicts wrist-relative 3D joints from rotated RTM hand crops. Each refinement uses the same frame as the 2D joints. A MediaPipe gesture embedding and classifier complement finger bend, reach and thumb spread. Forward gestures use a calibrated projection of the index ray onto the video. Sideways gestures estimate the middle of the ray's intersection with a foreground region. The tint and ring are drawn on the live video and clipped to a neural mask, GrabCut foreground estimate or the box, in that order. This is a monocular estimate. A hidden fingertip, clutter, mirrors or overlapping objects can cause misses. Depth is displayed as a relative range for the selected item. It does not measure a physical ray intersection.
+
+Until calibration succeeds, the ring follows the visible fingertip. J toggles that simple cursor after calibration. Press [ or ] to select the anatomical left or right profile manually and backslash to resume automatic selection. P enables hands, body and pointing. Keep your eyes, shoulders, elbow and wrist visible. Sight checks the matched body wrist and timing, then compares hand-only predictions with a blend using your dominant eye, arm and shoulder. The blend must improve mean check error without increasing the worst miss. Hand-only calibration must also pass so it can take over during body tracking loss. Three checks are a short screening test, not a guarantee of accuracy.
+
+The adaptive Kalman filter scales the ring with movement and measured error. Shift-click the intended spot while pointing to correct a small consistent bias. Pinch thumb and index together briefly after pointing to lock the last item. Use C to release. In V mode, 8 can use relative depth to estimate the intersection along the ray in a still scene. Keep V off for screen calibration.
+
+H then Tab opens advanced controls. W saves finger proportions from one open hand with thumb spread. The small finger network uses synthetic joint geometry and works alongside anatomical and gesture checks. Short occlusions use wrist motion for up to 105 ms. Key 9 exposes temporary hand IDs, swipe direction and per-finger confidence scores. These scores are heuristic.
+
+Optional setup before P
+
+- U accepts six space-separated fields. Enter screen width, height, camera offset right and down from screen center, typical fingertip distance from camera, then left or right for the dominant eye. Use millimeters, for example `530 300 0 -165 380 right`. Press Enter. The physical estimate is an additional calibration input.
+- L writes `~/.local/share/sight/checkerboard.png`. Print the full board flat. Press Space in ten different positions and tilts with all corners visible. L cancels. Lens correction applies only at the calibrated resolution. Repeat P after changes.
 
 ### Object inspection
 
 The detector uses [YOLOE-26s prompt-free](https://docs.ultralytics.com/models/yoloe/) with 4,585 labels. The app merges near-duplicate proposals, smooths votes over recent updates and rescans the original pixels near your hand or target. Generic guesses can appear as unidentified or uncertain. A grip estimate uses palm scale, several finger contacts and a short dwell. The camera cannot prove contact. Pickup, put-down and drop labels are motion estimates.
+
+A second YOLO26n segmentation pass checks common objects at a lower rate. When 7 is active, Sight aligns up to five focused crops and reconstructs a larger crop when they agree. Right-click a detected item and press N to name it or Y to save its visible logo. Ctrl-right-click opens a correction directly. Type a name and press Enter. Local matching uses MobileNet features and verified ORB correspondences. Logos need a distinctive saved example. Small, plain or unfamiliar logos may have no match. The latest 96 references are searched. Local descriptors, names and last observed pixel boxes live in `~/.local/share/sight/products/`. Delete that directory to forget them. A match is a suggestion, not proof of an exact model.
 
 Key 7 automatically checks only a focused item. RapidOCR and Tesseract read visible markings, ZXing reads codes, and an optional local vision model suggests a category. With Ollama running, use `ollama pull qwen3-vl:2b`. Alternatively start Sight with `bash run.sh --llama` for an already running multimodal llama-server on localhost port 8080. Inspection sends crops to that local service. I can send the full image when nothing is selected. Keep 7 off to inspect only on demand. Product guesses have a question mark. The brand and model fields are filtered against recognized text. OCR, model output and code contents can all be incorrect. Barcodes are displayed without opening links or querying an external catalog.
 
@@ -67,11 +80,11 @@ Key 9 shows finger bend, wrist angle, pinch, motion trails, possible snaps, two-
 
 ## Update
 
-Click UPDATE then CONFIRM within four seconds. The first run may build an additional 3D hand engine and install the OCR clipboard helper. If your version predates the button, close Sight and run `cd ~/Downloads/sight && git pull --ff-only && bash update.sh --gpu`. This checks for a clean tracked main checkout and the expected origin, fast-forwards and relaunches through update.sh. Check the launching terminal for installation prompts. Lip reading is removed. Old downloaded weights in ~/.cache/sight/avsr are unused.
+Click UPDATE then CONFIRM within four seconds. The first run may download new models and spend several minutes per additional TensorRT engine. Leave the launching terminal open. If your version predates the button, close Sight and run `cd ~/Downloads/sight && git pull --ff-only && bash update.sh --gpu`. This checks for a clean tracked main checkout and the expected origin, fast-forwards and relaunches through update.sh. Check the launching terminal for installation prompts. Lip reading is removed. Old downloaded weights in ~/.cache/sight/avsr are unused.
 
 ## Performance
 
-The default preview target is 45 FPS. USB setup tries 1280x720, 960x540 and 640x480 to find the requested rate. Camera FPS measures delivered frames. The upper FPS display measures the preview. Camera capture uses a latest-frame slot, MJPEG on USB, and independent model workers. Preview FPS counts newly displayed frames. Worker timings include optical flow and reused boxes. Inference rates vary independently. A camera delivering 30 FPS limits fresh video to 30 FPS. Use `--fps 30` for a lower cap. Scans, depth and face matching are throttled under detected thermal or GPU load. Keep 6 through 9 off for the lightest configuration with 3D pointing and expressions.
+The default preview target is 45 FPS. S shows measured camera and preview rates, frame age since capture, hand age and worker timings. Motion prioritizes hands and arm updates over object scans. Sight requests automatic exposure, focus and white balance on supported USB webcams and attempts to restore their original modes on exit. USB setup tries 1280x720, 960x540 and 640x480 to find the requested rate. Camera FPS measures delivered frames. The upper FPS display measures the preview. Camera capture uses a latest-frame slot, MJPEG on USB, and independent model workers. Preview FPS counts newly displayed frames. Worker timings include optical flow and reused boxes. Inference rates vary independently. A camera delivering 30 FPS limits fresh video to 30 FPS. Use `--fps 30` for a lower cap. Scans, depth and face matching are throttled under detected thermal or GPU load. Keep 6 through 9 off for the lightest configuration with 3D pointing and expressions.
 
 ## Jetson GPU
 
@@ -79,7 +92,7 @@ Close the old window and run `cd ~/Downloads/sight && git pull --ff-only && bash
 
 On Jetson, Sight uses CUDA via TensorRT for the hand detector, hand pose, person detector, whole-body pose and YOLOE, even with CPU-only PyTorch. The updater builds one engine at a time, verifies each with actual inference and caches plans under ~/.cache/sight/trt-v1. Two YOLOE plans cover 512 and 640 (D). The box-only export keeps the best label per candidate. TensorRT 10 can select FP16 tactics. Engines are device-specific. Never copy them from another system.
 
-The live status shows TRT after a worker returns results. Tracked updates can reuse detections. Camera capture, coordinate transforms, filtering, drawing, optical flow and the gesture classifier, face and depth passes use CPU. The additional 3D hand pass tries a local TensorRT engine and falls back to ONNX Runtime if engine preparation fails. Ollama manages its own device. A GPU setup failure stops the forced update. A live worker failure shows ERROR. To explicitly use the portable backend, run `bash run.sh --cpu`. On other platforms YOLOE can use CUDA-enabled PyTorch, with CPU ONNX Runtime for pose.
+The live status shows TRT after a worker returns results. Tracked updates can reuse detections. Camera capture, coordinate transforms, filtering, drawing, optical flow, OCR and the gesture classifier use CPU. Additional TensorRT plans are attempted for YOLO26n segmentation, SFace, MobileNet and Depth Anything with portable fallbacks. Small tensors can use CUDA mapped memory on Jetson. Set SIGHT_MAPPED=0 to use explicit copies. The additional 3D hand pass tries a local TensorRT engine and falls back to ONNX Runtime if engine preparation fails. Ollama manages its own device. A GPU setup failure stops the forced update. A live worker failure shows ERROR. To explicitly use the portable backend, run `bash run.sh --cpu`. On other platforms YOLOE can use CUDA-enabled PyTorch, with CPU ONNX Runtime for pose.
 
 ## Troubleshooting
 
@@ -102,3 +115,16 @@ bash run.sh --check blank
 ```
 
 The last command runs all three workers concurrently three times on a local photo and saves the final overlay. Use a new output filename to avoid overwriting an image. Model licenses remain with the upstream projects.
+
+### Offline accuracy checks
+
+Run `.venv/bin/python benchmark.py samples.json --precision` from the Sight directory. Use your own images at the calibrated camera resolution. Paths are relative to the manifest. Each field except image is optional. Specify total extended fingers, intended aim in video pixels and exhaustive object labels with left, top, right, bottom pixel coordinates.
+
+```json
+[
+  {"image":"calibration-open.jpg","calibration":true},
+  {"image":"point.jpg","fingers":1,"aim":[410,225],"objects":[["cup",362,180,478,324]]}
+]
+```
+
+Use varied single-hand images marked calibration for INT8 and separate test images. The command reports label and box matches at IoU 0.5, hand counts, calibrated cursor coverage and mean pixel error. Precision trials compare the bundled LiteRT landmarker and FP32, FP16 and INT8 convolution variants of the ONNX hand network on single-hand crops. Jetson builds isolated TensorRT plans. Unsupported conversions are reported. With --cpu, ONNX Runtime can promote operations to float. These timings cover crop inference only. They do not predict live FPS. Benchmark variants never replace live models.

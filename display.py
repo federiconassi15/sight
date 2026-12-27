@@ -30,7 +30,19 @@ HELP = [
     "9 Tools     T cycles gestures / body / inventory",
     "A draw   K keyboard   M mouse   G save hand pose",
     "Right click locks a target   C clears   I inspect",
-    "O read text   D detail   F fullscreen   H help   Q quit",
+    "O text   D detail   F full   Tab more   Q quit",
+]
+MORE = [
+    "Point at screen   P calibrates   J fingertip mode",
+    "Shift + click intended spot to correct small misses",
+    "Pinch locks last target   C releases",
+    "[ left hand     ] right hand     Backslash auto",
+    "U screen dimensions and dominant eye   L lens",
+    "W save open-hand proportions",
+    "Right click item then N name or Y learn logo",
+    "Ctrl + right click to correct an object",
+    "S camera, preview and model timings",
+    "Tab previous page   H close",
 ]
 FOOT = 74
 
@@ -61,7 +73,7 @@ def panel(im, flags, message, help_open):
         b = max(0, (h - 352) // 2)
         cv.rectangle(out, (a, b), (w - a, b + min(h, 352)), INK, -1)
         step = min(27, h // 13)
-        for i, line in enumerate(HELP):
+        for i, line in enumerate(MORE if help_open == 2 else HELP):
             text(out, a + 12, b + step * (i + 1), line, w - 2 * a - 24)
     return out
 

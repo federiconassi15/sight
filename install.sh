@@ -30,6 +30,7 @@ if hashlib.sha256(file.read_bytes()).hexdigest()!='01605da3f2e0e5325df45d5f5eef8
 if file!=model:file.replace(model)
 print('OpenCV:',cv2.__version__)
 PY
+"$py" -m pip install 'onnx>=1.17,<1.21' || echo 'Secondary export unavailable'
 .venv/bin/python extras.py
 .venv/bin/python -m pip install --only-binary=:all: ai-edge-litert==2.5.0 || echo 'Gesture classifier unavailable, keeping landmark geometry'
 .venv/bin/python -m pip install --only-binary=:all: rapidocr-onnxruntime==1.4.4 || echo 'Neural OCR unavailable, keeping Tesseract'

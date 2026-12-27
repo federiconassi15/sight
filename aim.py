@@ -53,6 +53,10 @@ def fit(groups):
         (6, 7, 8, 9),
         tuple(range(cols)),
     ]
+    for k in range(10, cols, 2):
+        subsets.extend(
+            [(k, k + 1), (0, 1, k, k + 1), (2, 3, k, k + 1), (6, 7, k, k + 1)]
+        )
     options = []
     for ids in subsets:
         if max(ids) >= cols or np.any(scale[list(ids)] < 0.008):
@@ -96,14 +100,53 @@ def fit(groups):
     return result
 
 
+class Kalman:
+    """Independent constant-velocity axes with shared motion uncertainty."""
+
+    def __init__(self):
+        self.x = None
+        self.P = np.diag([0.001, 0.3])
+        self.sigma = 0.02
+
+    def update(self, observation, dt, noise):
+        if self.x is None:
+            self.x = np.array([observation, np.zeros(2)])
+            return observation
+        dt = float(np.clip(dt, 0.005, 0.12))
+        f = np.array([[1.0, dt], [0.0, 0.70]])
+        self.x = f @ self.x
+        delta = observation - self.x[0]
+        motion = min(1.0, np.linalg.norm(delta) / 0.09)
+        q = (0.001 + motion**2 * 0.09) ** 2
+        pred = f @ self.P @ f.T + np.diag([q, q / dt**2])
+        gain = pred[:, 0] / (pred[0, 0] + noise**2)
+        self.x += np.outer(gain, delta)
+        self.P = pred - np.outer(gain, pred[0])
+        self.sigma = np.sqrt(max(0, self.P[0, 0])) + min(
+            0.04, float(np.linalg.norm(delta)) * 0.22
+        )
+        return self.x[0].copy()
+
+
+def blend(hand, other, confidence):
+    discrepancy = np.linalg.norm(hand - other)
+    weight = min(0.8, confidence) * max(0.0, 1 - discrepancy / 0.24)
+    return hand + weight * (other - hand), weight
+
+
 class Aim:
     def __init__(self, path=DEFAULT):
         self.path = Path(path)
         self.matrix = None
+        self.body_matrix = None
+        self.quality = 0.0
+        self.bias = np.zeros(2)
+        self.uncertainty = 0.025
         self.error = None
         self.samples = None
         self.candidate = None
         self.errors = []
+        self.weights = []
         self.aspect = None
         self.size = None
         self.reset()
@@ -114,6 +157,10 @@ class Aim:
                     self.error = float(data["error"])
                     self.aspect = float(data["aspect"])
                     self.matrix = m
+                    if "body" in data and data["body"].shape == (23, 2):
+                        self.body_matrix = data["body"]
+                    if "bias" in data:
+                        self.bias = data["bias"]
         except (OSError, KeyError, ValueError, TypeError):
             pass
 
@@ -121,6 +168,7 @@ class Aim:
         self.buffer = deque(maxlen=36)
         self.recent = deque(maxlen=3)
         self.cursor = None
+        self.filter = Kalman()
         self.stamp = None
         self.skip_until = 0
 
@@ -128,7 +176,8 @@ class Aim:
     def ready(self):
         if len(self.buffer) < 6 or self.buffer[-1][0] - self.buffer[0][0] < 0.16:
             return False
-        group = np.array([v for _, v in self.buffer])
+        group = np.array([v for _, v, _ in self.buffer])
+        group = group[:, :4]
         noise = np.percentile(abs(group - np.median(group, 0)), 80, axis=0)
         return bool(noise[:2].max() < 0.025 and noise[2:4].max() < 0.085)
 
@@ -137,11 +186,13 @@ class Aim:
         self.reset()
         self.candidate = None
         self.errors = []
+        self.weights = []
 
     def undo(self):
         if not self.samples:
             return "At first marker"
         self.samples.pop()
+        self.weights.pop()
         if self.errors:
             self.errors.pop()
         if len(self.samples) < len(GRID):
@@ -152,7 +203,36 @@ class Aim:
     def compatible(self, size):
         return self.matrix is not None and abs(size[0] / size[1] - self.aspect) < 0.025
 
-    def project(self, p, d, size, stamp):
+    def persist(self, matrix, error, aspect, body, bias):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
+            file = Path(temp) / "aim.npz"
+            np.savez(
+                file,
+                matrix=matrix,
+                error=error,
+                aspect=aspect,
+                body=body if body is not None else [],
+                bias=bias,
+            )
+            file.replace(self.path)
+
+    def correct(self, xy):
+        if self.cursor is None or not self.compatible(self.size):
+            return "Calibrate P and point first"
+        delta = xy / self.size - self.cursor
+        if np.linalg.norm(delta) > 0.23:
+            return "Large error. Recalibrate P"
+        bias = np.clip(self.bias + 0.55 * delta, -0.14, 0.14)
+        try:
+            self.persist(self.matrix, self.error, self.aspect, self.body_matrix, bias)
+        except OSError:
+            return "Could not save correction"
+        self.bias = bias
+        self.reset()
+        return "Aim correction saved"
+
+    def project(self, p, d, size, stamp, body=None, confidence=0.0, screen=None):
         if self.stamp == stamp and self.cursor is not None:
             return self.cursor * size
         if self.stamp is not None and stamp - self.stamp > 0.25:
@@ -161,66 +241,92 @@ class Aim:
         self.stamp = stamp
         self.size = size
         raw = features(p, d, size)
+        extra = np.full(12, np.nan)
+        if body is not None and confidence > 0.18:
+            extra[:10] = body
+            extra[10:] = screen if screen is not None else raw[:2]
+        full = np.r_[raw, extra]
+        self.quality = 0.0
         if self.samples is not None and stamp >= self.skip_until:
-            self.buffer.append((stamp, raw))
+            self.buffer.append((stamp, full, confidence))
             while len(self.buffer) > 6 and stamp - self.buffer[0][0] > 0.40:
                 self.buffer.popleft()
-        if self.compatible(size):
+        if self.compatible(size) and not getattr(self, "direct", False):
             uv = np.r_[raw, 1] @ self.matrix
+            if self.body_matrix is not None and np.isfinite(full).all():
+                fused = np.r_[full, 1] @ self.body_matrix
+                uv, self.quality = blend(uv, fused, confidence)
+            uv += self.bias
         else:
-            # Approximate centered webcam. Mirror horizontal motion towards the display.
-            uv = raw[:2] + 0.32 * raw[4:6]
-            uv[0] = 1 - uv[0]
+            # Direct cursor mode is predictable without a measured screen mapping.
+            uv = raw[:2].copy()
         self.recent.append(uv)
-        if self.cursor is None:
-            self.cursor = uv
-        else:
-            # Reject isolated spikes, damp small tremors and follow deliberate moves.
-            goal = np.median(self.recent, axis=0) if len(self.recent) == 3 else uv
-            delta = np.linalg.norm(goal - self.cursor)
-            cutoff = 1.35 + min(18, delta * 150)
-            self.cursor = self.cursor + (1 - np.exp(-2 * np.pi * dt * cutoff)) * (
-                goal - self.cursor
-            )
+        goal = np.median(self.recent, axis=0) if len(self.recent) == 3 else uv
+        noise = 0.011 + min(0.025, self.error or 0.02) * 0.32
+        self.cursor = self.filter.update(goal, dt, noise)
+        self.uncertainty = float(
+            np.clip(self.filter.sigma + (self.error or 0.025) * 0.45, 0.007, 0.055)
+        )
         return self.cursor * size
 
     def save(self):
         if self.samples is None or not self.ready:
             return "Hold steady until the cross turns green"
-        block = np.array([v for _, v in self.buffer])
+        block = np.array([v for _, v, _ in self.buffer])
+        self.weights.append(float(np.median([w for _, _, w in self.buffer])))
         self.buffer.clear()
         self.skip_until = self.stamp + 0.18
         self.samples.append(block)
         n = len(self.samples)
         if n == len(GRID):
-            self.candidate = fit(self.samples)
+            self.candidate = fit([v[:, :10] for v in self.samples])
             if self.candidate is None:
                 self.samples = None
                 return "Inconsistent aim. Press P to retry"
             return "Check accuracy on three new targets"
         if n > len(GRID):
-            guess = np.r_[np.median(block, 0), 1] @ self.candidate
+            guess = np.r_[np.median(block[:, :10], 0), 1] @ self.candidate
             err = np.linalg.norm((guess - TARGETS[n - 1]) * self.size) / np.linalg.norm(
                 self.size
             )
             self.errors.append(float(err))
         if n < len(TARGETS):
             return "Next marker"
+        holds = self.samples
         self.samples = None
         error = float(np.mean(self.errors))
         if error > 0.055 or max(self.errors) > 0.09:
             return f"Miss {error:.1%} of diagonal. Not saved. P to retry"
         aspect = self.size[0] / self.size[1]
+        groups = [v[np.isfinite(v).all(1)] for v in holds]
+        body = None
+        if all(len(g) >= 3 for g in groups):
+            choice = fit(groups[: len(GRID)])
+            if choice is not None:
+                misses = []
+                for g, t, conf in zip(
+                    groups[len(GRID) :], CHECKS, self.weights[len(GRID) :]
+                ):
+                    x = np.r_[np.median(g, 0), 1]
+                    estimate, _ = blend(
+                        np.r_[x[:10], 1] @ self.candidate, x @ choice, conf
+                    )
+                    misses.append(
+                        np.linalg.norm((estimate - t) * self.size)
+                        / np.linalg.norm(self.size)
+                    )
+                if np.mean(misses) + 0.001 < error and max(misses) <= max(self.errors):
+                    body = choice
+                    error = float(np.mean(misses))
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
-                file = Path(temp) / "aim.npz"
-                np.savez(file, matrix=self.candidate, error=error, aspect=aspect)
-                file.replace(self.path)
+            self.persist(self.candidate, error, aspect, body, np.zeros(2))
         except OSError:
             return "Could not save aim profile"
         self.matrix = self.candidate
+        self.body_matrix = body
+        self.bias = np.zeros(2)
         self.error = error
         self.aspect = aspect
         self.reset()
-        return f"Calibrated   mean miss {error:.1%} of video diagonal"
+        mode = "hand + body" if body is not None else "hand"
+        return f"Calibrated {mode}   mean miss {error:.1%} of video diagonal"

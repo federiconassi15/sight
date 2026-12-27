@@ -13,6 +13,18 @@ ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
 MODELS = {
+    "yolo26n-seg.pt": (
+        "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-seg.pt",
+        "361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f",
+    ),
+    "mobile.onnx": (
+        "https://media.githubusercontent.com/media/onnx/models/main/validated/vision/classification/mobilenet/model/mobilenetv2-12.onnx",
+        "c0c3f76d93fa3fd6580652a45618618a220fced18babf65774ed169de0432ad5",
+    ),
+    "depth16.onnx": (
+        "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx",
+        "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04",
+    ),
     "gesture.task": (
         "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
         "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482",
@@ -128,7 +140,8 @@ class World:
             print("Gesture classifier unavailable", exc)
         self.label = (0, 0.0)
 
-    def __call__(self, frame, p):
+    @staticmethod
+    def crop(frame, p):
         # Rotate the crop so fingers point up, then undo the rotation on all world landmarks.
         x, y = p[9] - p[0]
         radius = np.hypot(x, y)
@@ -139,8 +152,22 @@ class World:
         scale = 224 / max(32, 1.52 * np.ptp(local, axis=0).max())
         center = (local.max(0) + local.min(0)) / 2
         matrix = np.column_stack((rotation * scale, 112 - center * scale))
-        crop = cv.warpAffine(frame, matrix, (224, 224))
+        if scale < 0.7:
+            crop = cv.resize(
+                cv.warpAffine(frame, matrix * 2, (448, 448)),
+                (224, 224),
+                interpolation=cv.INTER_AREA,
+            )
+        else:
+            crop = cv.warpAffine(frame, matrix, (224, 224))
         tensor = np.ascontiguousarray(crop[None, :, :, ::-1], dtype=np.float32) / 255
+        return tensor, rotation, local, center, scale
+
+    def __call__(self, frame, p):
+        data = self.crop(frame, p)
+        if data is None:
+            return None
+        tensor, rotation, local, center, scale = data
         raw, conf, side, world = (
             self.engine.run(tensor)
             if self.engine
@@ -151,6 +178,8 @@ class World:
         delta = raw.reshape(-1, 3)[:, :2] - (local - center) * scale - 112
         if np.median(np.linalg.norm(delta, axis=1)) > 36:
             return None
+        self.refined = p + (delta @ rotation) / scale
+        self.confidence = float(conf.item())
         xyz = world.reshape(-1, 3).copy()
         xyz[:, :2] = xyz[:, :2] @ rotation
         if self.gesture:
@@ -160,20 +189,83 @@ class World:
         return xyz
 
 
+class Runner:
+    def __init__(self, key, file, accelerated):
+        self.engine = None
+        if accelerated:
+            import acceleration as gpu
+
+            if gpu.engine_path(key).exists():
+                try:
+                    self.engine = gpu.Engine(key)
+                except RuntimeError as err:
+                    print(key, err)
+        if self.engine is None:
+            self.net = session(file)
+
+    def __call__(self, blob):
+        if self.engine:
+            return self.engine.run(blob)
+        return self.net.run(None, {self.net.get_inputs()[0].name: blob})
+
+
+class Face:
+    def __init__(self, accelerated):
+        self.base = cv.FaceRecognizerSF.create(str(ROOT / FACE), "")
+        self.alignCrop = self.base.alignCrop
+        self.engine = None
+        if accelerated:
+            import acceleration as gpu
+
+            if gpu.engine_path("sface").exists():
+                try:
+                    self.engine = gpu.Engine("sface")
+                except RuntimeError as err:
+                    print(err)
+
+    def feature(self, aligned):
+        if self.engine:
+            return self.engine.run(cv.dnn.blobFromImage(aligned, swapRB=True))[0].copy()
+        return self.base.feature(aligned)
+
+
 class Depth:
-    def __init__(self):
-        self.net = session("depth.onnx")
+    def __init__(self, accelerated=False):
+        self.net = Runner("depth16", "depth.onnx", accelerated)
 
     def __call__(self, frame):
         rgb = cv.resize(frame, (294, 196))[:, :, ::-1] / 255.0
         blob = ((rgb - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]).transpose(
             2, 0, 1
         )
-        raw = self.net.run(
-            None, {self.net.get_inputs()[0].name: blob[None].astype(np.float32)}
-        )[0].squeeze()
+        raw = self.net(blob[None].astype(np.float32))[0].squeeze()
         return cv.normalize(raw, None, 0, 255, cv.NORM_MINMAX, cv.CV_8U)
 
 
 if __name__ == "__main__":
     setup()
+    pt = ROOT / "yolo26n-seg.pt"
+    if (
+        pt.is_file()
+        and not pt.with_suffix(".onnx").exists()
+        and hashlib.sha256(pt.read_bytes()).hexdigest() == MODELS[pt.name][1]
+    ):
+        import os
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            temp = Path(folder) / pt.name
+            temp.write_bytes(pt.read_bytes())
+            cmd = "from ultralytics import YOLO;import sys;YOLO(sys.argv[1]).export(format='onnx',imgsz=384,simplify=False,opset=17,device='cpu')"
+            if (
+                subprocess.run(
+                    [sys.executable, "-c", cmd, str(temp)],
+                    env={**os.environ, "ULTRALYTICS_AUTOINSTALL": "false"},
+                    check=False,
+                ).returncode
+                == 0
+            ):
+                temp.with_suffix(".onnx").replace(pt.with_suffix(".onnx"))
+            else:
+                print("Second detector unavailable. Keeping YOLOE.")

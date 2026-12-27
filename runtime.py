@@ -66,6 +66,19 @@ def negotiate(cap, fps):
         mode(1280, 720, fps)
 
 
+def tune(cap):
+    before = {}
+    for prop, value in [
+        (cv.CAP_PROP_AUTOFOCUS, 1),
+        (cv.CAP_PROP_AUTO_WB, 1),
+        (cv.CAP_PROP_AUTO_EXPOSURE, 3),
+    ]:
+        old = cap.get(prop)
+        if old != value and cap.set(prop, value):
+            before[prop] = old
+    return before
+
+
 def open_camera(source, fps):
     devices = [source] if source != "auto" else sorted(Path("/dev").glob("video*"))
     for dev in map(str, devices):
@@ -98,6 +111,13 @@ class Camera(threading.Thread):
         while not self.stop.is_set():
             cap = open_camera(self.source, self.fps)
             if cap:
+                restore = (
+                    tune(cap)
+                    if self.source == "auto"
+                    or self.source.isdigit()
+                    or self.source.startswith("/dev/")
+                    else {}
+                )
                 start = monotonic()
                 count = 0
                 try:
@@ -106,6 +126,8 @@ class Camera(threading.Thread):
                         if not ok:
                             break
                         now = monotonic()
+                        if hasattr(self, "lens"):
+                            frame = self.lens.correct(frame)
                         self.latest = (now, frame)
                         count += 1
                         if now - start >= 1:
@@ -113,6 +135,8 @@ class Camera(threading.Thread):
                             count = 0
                             start = now
                 finally:
+                    for key, value in restore.items():
+                        cap.set(key, value)
                     cap.release()
             self.latest = None
             self.stop.wait(1)

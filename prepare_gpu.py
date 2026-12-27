@@ -180,9 +180,44 @@ def optional_hand():
     subprocess.run(cmd + ["verify", key], check=True)
 
 
+def optional_plans():
+    import hashlib
+
+    from extras import FACE, MODELS, ROOT
+
+    for key, file in [
+        ("coco", "yolo26n-seg.onnx"),
+        ("descriptor", "mobile.onnx"),
+        ("sface", FACE),
+        ("depth16", "depth16.onnx"),
+    ]:
+        path = ROOT / file
+        if not path.is_file():
+            continue
+        if (
+            file in MODELS
+            and hashlib.sha256(path.read_bytes()).hexdigest() != MODELS[file][1]
+        ):
+            continue
+        cmd = [sys.executable, __file__]
+        if (
+            engine_path(key).exists()
+            and subprocess.run(cmd + ["verify", key], check=False).returncode == 0
+        ):
+            continue
+        print("Building optional TensorRT engine", key, flush=True)
+        try:
+            subprocess.run(cmd + ["build", key, str(path)], check=True)
+            subprocess.run(cmd + ["verify", key], check=True)
+        except subprocess.CalledProcessError:
+            engine_path(key).unlink(missing_ok=True)
+            print("Keeping portable backend for", key)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         prepare()
+        optional_plans()
         try:
             optional_hand()
         except subprocess.CalledProcessError:

@@ -72,6 +72,10 @@ class Worker(threading.Thread):
                     "body": 0.032,
                     "objects": 0.05,
                 }[self.kind]
+                if self.kind == "objects" and getattr(self.args, "moving", False):
+                    interval = 0.11
+                if self.kind == "body" and getattr(self.args, "aiming", False):
+                    interval = 1 / max(30, self.args.fps)
                 if getattr(self.args, "hot", False) and self.kind != "hands":
                     interval *= 2
                 if not result:
@@ -109,9 +113,14 @@ def main(args):
         worker.start()
     ui = Console(args)
     camera = Camera(args.camera, args.fps)
+    camera.lens = ui.lens
     camera.start()
     cv.setMouseCallback("Sight", ui.click)
-    last = shown = fps = next_pressure = next_frame = 0
+    last = fps = next_pressure = next_frame = 0
+    count = 0
+    start = monotonic()
+    previous = None
+    motion_until = 0
     full = restart = False
     waiting = False
     try:
@@ -126,13 +135,17 @@ def main(args):
                 if stamp != last and now >= next_frame:
                     next_frame = max(next_frame + 1 / args.fps, now + 0.5 / args.fps)
                     waiting = False
-                    if shown:
-                        fps = (
-                            0.88 * fps + 0.12 / max(now - shown, 0.001)
-                            if fps
-                            else 1 / max(now - shown, 0.001)
-                        )
-                    shown, last = now, stamp
+                    count += 1
+                    if now - start >= 1:
+                        fps = count / (now - start)
+                        count, start = 0, now
+                    last = stamp
+                    args.aiming = ui.aiming
+                    tiny = cv.resize(frame, (64, 36))
+                    if previous is not None and np.mean(cv.absdiff(tiny, previous)) > 8:
+                        motion_until = now + 0.2
+                    previous = tiny
+                    args.moving = now < motion_until
                     data = {}
                     status = [
                         f"Camera {camera.rate:.0f} fps"
@@ -144,7 +157,8 @@ def main(args):
                         if (
                             w.active
                             and ui.reader.image is None
-                            and (i == 0 or ui.aim.samples is None)
+                            and (i <= 1 or ui.aim.samples is None)
+                            and not ui.lens.active
                         ):
                             w.submit((stamp, frame))
                             ts, items, state = w.latest
@@ -162,6 +176,8 @@ def main(args):
                                 )
                             ):
                                 data[w.kind] = items
+                                if w.kind == "body":
+                                    data["body_stamp"] = ts
                                 if w.kind == "hands":
                                     data["hand_stamp"] = ts
                                 if i == 2:
@@ -171,6 +187,15 @@ def main(args):
                         else:
                             state = "off"
                         status.append(f"{i + 1} {w.kind} {state}")
+                    if ui.stats:
+                        status.insert(
+                            1,
+                            f"View {fps:.1f} fps   Frame {(monotonic() - stamp) * 1000:.0f}ms",
+                        )
+                        if "hand_stamp" in data:
+                            status.append(
+                                f"Hand age {(now - data['hand_stamp']) * 1000:.0f}ms"
+                            )
                     if camera.rate and camera.rate < args.fps * 0.8:
                         status[0] += " (below target)"
                     if args.detail:
@@ -200,6 +225,9 @@ def main(args):
                     restart = True
                     break
             key = cv.waitKey(15 if waiting else 1) & 255
+            if ui.editor is not None and key != 255:
+                ui.type_key(key)
+                continue
             if key == 27 and ui.reader.image is not None:
                 ui.key(key)
                 continue
@@ -222,7 +250,14 @@ def main(args):
                     w.latest = (0, [], "resuming")
                 w.active = enabled
     finally:
-        for job in (ui.reader.job, ui.identity, ui.mask, ui.depth, ui.update):
+        for job in (
+            ui.reader.job,
+            ui.learning,
+            ui.identity,
+            ui.mask,
+            ui.depth,
+            ui.update,
+        ):
             if job.busy:
                 job.thread.join(timeout=2)
         camera.stop.set()

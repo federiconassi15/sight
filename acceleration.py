@@ -11,8 +11,18 @@ import numpy as np
 CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
 
 
+EXTRA = {
+    "coco": (384, 384),
+    "sface": (112, 112),
+    "descriptor": (224, 224),
+    "depth16": (196, 294),
+}
+
+
 def input_shape(key):
-    return (1, 224, 224, 3) if key == "hand3d" else (1, 3, *SHAPES[key])
+    if key in EXTRA:
+        return (1, 3, *EXTRA[key])
+    return (1, 224, 224, 3) if key.startswith("hand3d") else (1, 3, *SHAPES[key])
 
 
 SHAPES = {
@@ -84,6 +94,7 @@ class Engine:
         self.cuda = cuda_runtime()
         self.stream = ct.c_void_p()
         self.ptr = {}
+        self.shared = {}
         check(self.cuda.cudaSetDevice(0))
         check(self.cuda.cudaStreamCreate(ct.byref(self.stream)))
         self.logger = trt.Logger(trt.Logger.WARNING)
@@ -114,7 +125,30 @@ class Engine:
                 raise RuntimeError(f"Unexpected shape {name}: {dims}")
             a = np.empty(dims, dtype=trt.nptype(self.engine.get_tensor_dtype(name)))
             ptr = ct.c_void_p()
-            check(self.cuda.cudaMalloc(ct.byref(ptr), ct.c_size_t(a.nbytes)))
+            # Mapped pinned buffers on integrated Jetson GPUs can avoid explicit
+            # upload/download of small tensors. CUDA-owned storage for large tensors.
+            mapped = False
+            if (
+                jetson()
+                and a.nbytes <= 4 * 1024 * 1024
+                and os.environ.get("SIGHT_MAPPED", "1") == "1"
+            ):
+                addr = ct.c_void_p()
+                if (
+                    self.cuda.cudaHostAlloc(ct.byref(addr), ct.c_size_t(a.nbytes), 2)
+                    == 0
+                ):
+                    if self.cuda.cudaHostGetDevicePointer(ct.byref(ptr), addr, 0) == 0:
+                        self.shared[name] = addr
+                        buf = (ct.c_ubyte * a.nbytes).from_address(addr.value)
+                        a = np.ndarray(a.shape, dtype=a.dtype, buffer=buf)
+                        mapped = True
+                    else:
+                        self.cuda.cudaFreeHost(addr)
+                if not mapped:
+                    self.cuda.cudaGetLastError()
+            if not mapped:
+                check(self.cuda.cudaMalloc(ct.byref(ptr), ct.c_size_t(a.nbytes)))
             self.ptr[name] = ptr
             self.host[name] = a
             if not self.ctx.set_tensor_address(name, ptr.value):
@@ -122,7 +156,9 @@ class Engine:
         if self.host[self.input].shape != shape:
             raise RuntimeError("Unexpected input shape")
         self.outputs = [n for n in names if n != self.input]
-        if key == "hand3d":
+        if key == "coco":
+            self.outputs = ["output0", "output1"]
+        if key.startswith("hand3d"):
             self.outputs = ["Identity", "Identity_1", "Identity_2", "Identity_3"]
         if key.endswith("-pose"):
             self.outputs = ["simcc_x", "simcc_y"]
@@ -135,18 +171,21 @@ class Engine:
             raise ValueError(f"{array.shape} vs {src.shape}")
         np.copyto(src, array, casting="same_kind")
         copy = self.cuda.cudaMemcpyAsync
-        check(
-            copy(
-                self.ptr[self.input],
-                ct.c_void_p(src.ctypes.data),
-                ct.c_size_t(src.nbytes),
-                1,
-                self.stream,
+        if self.input not in self.shared:
+            check(
+                copy(
+                    self.ptr[self.input],
+                    ct.c_void_p(src.ctypes.data),
+                    ct.c_size_t(src.nbytes),
+                    1,
+                    self.stream,
+                )
             )
-        )
         if not self.ctx.execute_async_v3(self.stream.value):
             raise RuntimeError("TensorRT failed on " + self.key)
         for n in self.outputs:
+            if n in self.shared:
+                continue
             out = self.host[n]
             check(
                 copy(
@@ -172,8 +211,12 @@ class Engine:
     def close(self):
         if self.stream.value:
             self.cuda.cudaStreamSynchronize(self.stream)
-            for ptr in self.ptr.values():
-                self.cuda.cudaFree(ptr)
+            for name, ptr in self.ptr.items():
+                if name in self.shared:
+                    self.cuda.cudaFreeHost(self.shared[name])
+                else:
+                    self.cuda.cudaFree(ptr)
+            self.shared.clear()
             self.ptr.clear()
             self.cuda.cudaStreamDestroy(self.stream)
             self.stream = ct.c_void_p()
@@ -196,7 +239,7 @@ def build(key, path):
         )
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 512 << 20)
-    if int(trt.__version__.split(".")[0]) < 11:
+    if int(trt.__version__.split(".")[0]) < 11 and not key.startswith("hand3d-bench"):
         config.set_flag(trt.BuilderFlag.FP16)
     config.builder_optimization_level = 2
     inp = network.get_input(0)
