@@ -12,6 +12,24 @@ HOME = Path.home() / ".local" / "share" / "sight"
 TARGETS = np.array([[0.12, 0.15], [0.88, 0.15], [0.88, 0.83], [0.12, 0.83], [0.5, 0.5]])
 IGNORE = {
     "person",
+    "wall",
+    "floor",
+    "ceiling",
+    "room",
+    "building",
+    "sky",
+    "furniture",
+    "desk",
+    "table",
+    "clothing",
+    "shirt",
+    "sleeve",
+    "skin",
+    "hair",
+    "head",
+    "palm",
+    "wrist",
+    "body part",
     "people",
     "man",
     "woman",
@@ -32,7 +50,9 @@ def unit(v):
 
 
 def ray(xyz):
-    return unit(xyz[8] - xyz[5])
+    # Fit the principal direction of the four index joints.
+    axis = np.array([-3, -1, 1, 3]) @ xyz[5:9]
+    return unit(axis)
 
 
 def extended(xyz):
@@ -55,6 +75,7 @@ class Aim:
         self.samples = None
         self.cursor = None
         self.sample = None
+        self.buffer = []
         try:
             m = np.load(path)
             if m.shape == (3, 2) and np.isfinite(m).all():
@@ -65,11 +86,19 @@ class Aim:
     def start(self):
         self.samples = [] if self.samples is None else None
         self.cursor = None
+        self.buffer.clear()
 
     def save(self):
         if self.samples is None or self.sample is None:
             return "Point with one visible hand first"
-        self.samples.append(self.sample.copy())
+        if self.buffer and (
+            len(self.buffer) < 4 or np.max(np.std(self.buffer, axis=0)) > 0.085
+        ):
+            return "Hold steady on the cross, then Space"
+        self.samples.append(
+            np.median(self.buffer, axis=0) if self.buffer else self.sample.copy()
+        )
+        self.buffer.clear()
         self.cursor = None
         if len(self.samples) == len(TARGETS):
             a = np.column_stack((self.samples, np.ones(len(TARGETS))))
@@ -92,6 +121,8 @@ class Aim:
             else self.sample
             + np.clip((self.sample - self.cursor) * 0.32, -0.025, 0.025)
         )
+        if self.samples is not None:
+            self.buffer = (self.buffer + [raw])[-9:]
         self.cursor = self.sample
         uv = np.r_[predicted, 1] @ self.matrix if self.matrix is not None else predicted
         return uv * size
@@ -119,7 +150,18 @@ def area(box):
     return (r - x) * (b - y)
 
 
-def target(objects, pt):
+def eligible(o, size):
+    if o.label.lower() in IGNORE or o.name in ("unidentified", "uncertain"):
+        return False
+    fraction = area(o.box) / max(1, size[0] * size[1])
+    return (
+        0.001 <= fraction <= 0.78
+        and (o.score >= 0.53 or o.detail)
+        and (len(o.votes) >= 2 or o.score >= 0.78)
+    )
+
+
+def target(objects, pt, previous=None):
     return min(
         (
             o
@@ -128,7 +170,10 @@ def target(objects, pt):
             and contains(o.box, pt)
             and o.on_surface(pt)
         ),
-        key=lambda o: area(o.box),
+        key=lambda o: (
+            0 if o is previous else 1,
+            area(o.box) ** 0.5 / (max(0.1, o.score) ** 2),
+        ),
         default=None,
     )
 
@@ -149,7 +194,7 @@ def side_hit(objects, tip, d):
             for t in (0.5, 0.3, 0.7, 0.1, 0.9):
                 pt = np.array(a) * (1 - t) + np.array(z) * t
                 if o.on_surface(pt):
-                    hits.append((distance(tip, a), o, pt))
+                    hits.append((distance(tip, a) / max(0.2, o.score), o, pt))
                     break
     return min(hits, key=lambda h: h[0])[1:] if hits else (None, None)
 

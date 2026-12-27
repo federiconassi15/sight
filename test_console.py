@@ -25,10 +25,95 @@ class LiveTests(unittest.TestCase):
 
     def test_toggles(self):
         for i, k in enumerate(b"123456789"):
-            flags = self.ui.flags.copy()
+            other = Console(self.ui.args)
+            other.frame = self.frame
+            self.ui.flags = [True] * 9
+            other.flags = self.ui.flags.copy()
+            other.click(cv.EVENT_LBUTTONDOWN, int((i + 0.5) * 640 / 9), 532)
             self.ui.key(k)
-            flags[i] = not flags[i]
-            self.assertEqual(flags, self.ui.flags)
+            self.assertFalse(self.ui.flags[i])
+            self.assertEqual(self.ui.flags, other.flags)
+            self.ui.key(k)
+            self.assertTrue(self.ui.flags[i])
+
+    def test_dependencies(self):
+        self.ui.key(ord("1"))
+        self.assertFalse(self.ui.flags[3])
+        self.ui.key(ord("4"))
+        self.assertTrue(self.ui.flags[0])
+
+    def test_read_selection(self):
+        self.ui.frame = self.frame
+        self.ui.click(cv.EVENT_LBUTTONDOWN, 580, 89)
+        self.assertIsNotNone(self.ui.reader.image)
+        self.frame[:] = 255
+        with patch.object(self.ui.reader, "start") as read:
+            self.ui.click(cv.EVENT_LBUTTONDOWN, 130, 220)
+            self.ui.click(cv.EVENT_LBUTTONUP, 50, 100)
+            crop = read.call_args.args[0]
+            self.assertEqual(crop.shape, (120, 80, 3))
+            self.assertFalse(crop.any())
+            self.ui.key(32)
+            self.assertEqual(read.call_args.args[0].shape, self.frame.shape)
+        self.ui.key(ord("o"))
+        self.assertIsNone(self.ui.reader.image)
+
+    def test_mode_negotiation(self):
+        from runtime import negotiate
+
+        class Camera:
+            def __init__(self):
+                self.values = {}
+
+            def set(self, k, v):
+                self.values[k] = v
+
+            def get(self, k):
+                if k == cv.CAP_PROP_FPS:
+                    return 60 if self.values[cv.CAP_PROP_FRAME_WIDTH] == 960 else 24
+                return self.values[k]
+
+        cap = Camera()
+        negotiate(cap, 45)
+        self.assertEqual(cap.get(cv.CAP_PROP_FRAME_WIDTH), 960)
+
+    def test_no_background_inspection(self):
+        self.ui.flags[6] = True
+        self.ui.scene.visible = [self.box]
+        with patch.object(self.ui, "inspect") as inspect:
+            self.ui.analyze(self.frame, self.frame, 1)
+            inspect.assert_not_called()
+        self.assertIsNone(self.ui.focus)
+
+    def test_focus_filter(self):
+        for label in ["wall", "person", "gadget", "table", "sleeve"]:
+            self.box.label = label
+            self.assertFalse(pt.eligible(self.box, (640, 480)))
+        self.box.label = "monitor"
+        self.assertTrue(pt.eligible(self.box, (640, 480)))
+        other = Item(2, (110, 110, 220, 220), "cup", 0.95, 1)
+        self.assertIs(pt.target([other, self.box], (160, 160), self.box), self.box)
+
+    def test_depth_regions(self):
+        from display import relative
+
+        depth = np.tile(np.arange(256, dtype=np.uint8), (256, 1))
+        self.assertEqual(relative(depth, (0, 0, 50, 100), depth.shape), "Far")
+        self.assertEqual(relative(depth, (200, 0, 255, 100), depth.shape), "Near")
+
+    def test_hand_refinement(self):
+        from vision import fused
+
+        p, _ = pose(5)
+        xyz = np.column_stack([p, np.zeros(len(p))])
+        self.assertEqual(fused((False,) * 5, xyz, (2, 0.96)), (True,) * 5)
+        self.assertIsNone(fused(None, xyz, (2, 0.96)))
+
+    def test_reader_fallback(self):
+        from reader import recognize
+
+        with patch("reader.neural_text", return_value="Hello\nSight"):
+            self.assertEqual(recognize(self.frame), "Hello\nSight")
 
     def test_regions(self):
         for xy, name in [
@@ -151,7 +236,7 @@ class LiveTests(unittest.TestCase):
         now = monotonic()
         ui = self.ui
         ui.flags = [True] * 9
-        for job in (ui.read, ui.mask, ui.world, ui.identity, ui.depth):
+        for job in (ui.read, ui.mask, ui.identity, ui.depth):
             job.next = float("inf")
         data = {
             "objects": [(self.box.box, "monitor", 0.95)],

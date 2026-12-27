@@ -16,38 +16,40 @@ Allow several GB for dependencies and pretrained weights. No training or referen
 
 ## Controls
 
-Green switches at the bottom are active. Keys 1 through 5 start enabled.
+Click the numbered buttons or press the matching keys. Green means active. Keys 1 through 4 start enabled. H opens help. Turning on a dependent feature enables its required tracker. Turning off that tracker disables its dependents.
 
-| Key | Feature |
-|---|---|
-| 1 | Hand skeletons, finger count, pointing, middle finger |
-| 2 | Body skeletons. Also supplies landmarks to 5 and 6 |
-| 3 | Objects, tracking and held-item estimates |
-| 4 | 3D pointing and surface ring. Needs 1, plus 3 for object names |
-| 5 | Face contours, expression cues, head orientation and rough gaze |
-| 6 | Local face recognition. E enrolls one consenting person. X twice erases all profiles |
-| 7 | Automatic local product inspection, text, barcodes, color and dimensions |
-| 8 | Relative depth, desk zones and distance references |
-| 9 | Measurements, gesture tools, history and inventory |
-| P / Space | Start or cancel pointing calibration / sample the current marker |
-| D | Toggle full 640 object scans |
-| Click a box / I | Inspect the smallest box clicked / inspect focused object or whole scene |
-| Z / R | Click two opposite desk corners / set current target's reference distance |
-| F / C / Q or Esc | Fullscreen / clear message and drawing / quit |
+| Key | Button | Action |
+|---|---|---|
+| 1 | Hands | Hand joints, finger count, pointing and middle finger gestures |
+| 2 | Body | Body skeletons, also supplies face landmarks |
+| 3 | Objects | B cycles three stable objects, focus only and eight objects |
+| 4 | Point | 3D arrow and ring. P calibrates, Space samples, V toggles sideways targeting |
+| 5 | Expression | Face contours, visible expression cues, head orientation and rough gaze |
+| 6 | Face ID | E enrolls one consenting person. X twice erases all profiles |
+| 7 | Product | Scan the held, pointed or locked item for text, codes and product markings |
+| 8 | Depth | Relative range of the focused item. Z sets desk corners and R sets a distance reference |
+| 9 | Tools | T cycles gestures, body measurements and inventory |
+| O | Read Text | Freeze a clean frame for local OCR |
+
+Right click an object to lock it or left click to lock and inspect. C releases the lock and clears notes and drawings. I inspects the target or the full frame. D toggles 640 object scans. F switches fullscreen. Q quits.
+
+### Read text
+
+Press O or click READ TEXT. Drag over the lettering or press Space to scan the entire frozen image. Use the wheel or J and K to scroll. Y copies the full result with wl-copy, xclip or xsel. If none are available Y prints the text in the launching terminal. R reselects an area. O or Esc returns to the live view. OCR runs locally using RapidOCR with a Tesseract fallback. Results can misread stylized lettering or small print. The preview font has limited Unicode support. Copied text retains the OCR characters.
 
 ### Pointing
 
-Place the camera near the screen, keep your wrist and knuckles visible, and extend just the index finger. Press P, aim naturally at each of the five crosses, pause briefly and press Space once per target. Recalibrate after moving the camera or changing your seating position. Use one pointing hand at a time. The amber arrow shows the inferred direction. Green marks a hit and the label gives one of nine areas within the box. Amber alone means no confirmed object under the cursor.
+Place the camera near the screen, keep your wrist and knuckles visible, and extend just the index finger. Press P, aim naturally at each of the five crosses, pause briefly and press Space once per target. Hold each point steady so the sampler can take a median. Successful calibration selects screen-only targeting. V allows sideways targeting again. Recalibrate after moving the camera or changing your seating position. Use one pointing hand at a time. The amber arrow shows the inferred direction. Green marks a hit and the label gives one of nine areas within the box. Amber alone means no confirmed object under the cursor.
 
-The [OpenCV Zoo hand model](https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe) predicts wrist-relative 3D joints from rotated RTM hand crops. Forward gestures use a calibrated projection of the index ray onto the video. Sideways gestures estimate the middle of the ray's intersection with a foreground region. The tint and ring are drawn on the live video and clipped to a GrabCut foreground estimate when available, otherwise to the box. This is a monocular estimate. A hidden fingertip, clutter, mirrors or overlapping objects can cause misses. The optional relative depth map is a separate visualization. It does not measure a physical ray intersection.
+The [OpenCV Zoo hand model](https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe) predicts wrist-relative 3D joints from rotated RTM hand crops. Each refinement uses the same frame as the 2D joints. A MediaPipe gesture embedding and classifier complement finger bend, reach and thumb spread. Forward gestures use a calibrated projection of the index ray onto the video. Sideways gestures estimate the middle of the ray's intersection with a foreground region. The tint and ring are drawn on the live video and clipped to a GrabCut foreground estimate when available, otherwise to the box. This is a monocular estimate. A hidden fingertip, clutter, mirrors or overlapping objects can cause misses. Depth is displayed as a relative range for the selected item. It does not measure a physical ray intersection.
 
 ### Object inspection
 
 The detector uses [YOLOE-26s prompt-free](https://docs.ultralytics.com/models/yoloe/) with 4,585 labels. The app merges near-duplicate proposals, smooths votes over recent updates and rescans the original pixels near your hand or target. Generic guesses can appear as unidentified or uncertain. A grip estimate uses palm scale, several finger contacts and a short dwell. The camera cannot prove contact. Pickup, put-down and drop labels are motion estimates.
 
-Key 7 automatically checks candidates, prioritizing the current target. Tesseract reads visible markings, ZXing reads codes, and an optional local vision model suggests a category. With Ollama running, use `ollama pull qwen3-vl:2b`. Alternatively start Sight with `bash run.sh --llama` for an already running multimodal llama-server on localhost port 8080. Inspection sends crops to that local service. I can send the full image when nothing is selected. Keep 7 off to inspect only on demand. Product guesses have a question mark. The brand and model fields are filtered against recognized text. OCR, model output and code contents can all be incorrect. Barcodes are displayed without opening links or querying an external catalog.
+Key 7 automatically checks only a focused item. RapidOCR and Tesseract read visible markings, ZXing reads codes, and an optional local vision model suggests a category. With Ollama running, use `ollama pull qwen3-vl:2b`. Alternatively start Sight with `bash run.sh --llama` for an already running multimodal llama-server on localhost port 8080. Inspection sends crops to that local service. I can send the full image when nothing is selected. Keep 7 off to inspect only on demand. Product guesses have a question mark. The brand and model fields are filtered against recognized text. OCR, model output and code contents can all be incorrect. Barcodes are displayed without opening links or querying an external catalog.
 
-Use `bash run.sh --px-cm 15` if a known 10 cm object spans 150 pixels at the desk plane. Dimensions use axis-aligned boxes. R estimates distance changes from the same object's apparent width, assuming fixed orientation. The [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small) inset and near percentage are relative within the current frame. The desk rectangle and distance reference last for the session.
+Use `bash run.sh --px-cm 15` if a known 10 cm object spans 150 pixels at the desk plane. Dimensions use axis-aligned boxes. R estimates distance changes from the same object's apparent width, assuming fixed orientation. The [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small) model estimates relative depth. The label compares the object's central region to the current frame and shows Near, Mid-range or Far. The desk rectangle and distance reference last for the session.
 
 ### People and tools
 
@@ -57,11 +59,11 @@ Key 9 shows finger bend, wrist angle, pinch, motion trails, possible snaps, two-
 
 ## Update
 
-For the first upgrade, close Sight and run `cd ~/Downloads/sight && git pull --ff-only && bash update.sh --gpu`. Future upgrades use UPDATE then CONFIRM within four seconds. This checks for a clean tracked main checkout and the expected origin, fast-forwards and relaunches through update.sh. Check the launching terminal for installation prompts. Lip reading is removed. Old downloaded weights in ~/.cache/sight/avsr are unused.
+Click UPDATE then CONFIRM within four seconds. The first run may build an additional 3D hand engine and install the OCR clipboard helper. If your version predates the button, close Sight and run `cd ~/Downloads/sight && git pull --ff-only && bash update.sh --gpu`. This checks for a clean tracked main checkout and the expected origin, fast-forwards and relaunches through update.sh. Check the launching terminal for installation prompts. Lip reading is removed. Old downloaded weights in ~/.cache/sight/avsr are unused.
 
 ## Performance
 
-The default preview target is 45 FPS. Camera capture uses a latest-frame slot, MJPEG on USB, and independent model workers. Preview FPS counts newly displayed frames. Worker timings include optical flow and reused boxes. Inference rates vary independently. A camera delivering 30 FPS limits fresh video to 30 FPS. Use `--fps 30` for a lower cap. Scans, depth and face matching are throttled under detected thermal or GPU load. Keep 6 through 9 off for the lightest configuration with 3D pointing and expressions.
+The default preview target is 45 FPS. USB setup tries 1280x720, 960x540 and 640x480 to find the requested rate. Camera FPS measures delivered frames. The upper FPS display measures the preview. Camera capture uses a latest-frame slot, MJPEG on USB, and independent model workers. Preview FPS counts newly displayed frames. Worker timings include optical flow and reused boxes. Inference rates vary independently. A camera delivering 30 FPS limits fresh video to 30 FPS. Use `--fps 30` for a lower cap. Scans, depth and face matching are throttled under detected thermal or GPU load. Keep 6 through 9 off for the lightest configuration with 3D pointing and expressions.
 
 ## Jetson GPU
 
@@ -69,7 +71,7 @@ Close the old window and run `cd ~/Downloads/sight && git pull --ff-only && bash
 
 On Jetson, Sight uses CUDA via TensorRT for the hand detector, hand pose, person detector, whole-body pose and YOLOE, even with CPU-only PyTorch. The updater builds one engine at a time, verifies each with actual inference and caches plans under ~/.cache/sight/trt-v1. Two YOLOE plans cover 512 and 640 (D). The box-only export keeps the best label per candidate. TensorRT 10 can select FP16 tactics. Engines are device-specific. Never copy them from another system.
 
-The live status shows TRT after a worker returns results. Tracked updates can reuse detections. Camera capture, coordinate transforms, filtering, drawing, optical flow and the additional 3D hand, face and depth passes use CPU. Ollama manages its own device. A GPU setup failure stops the forced update. A live worker failure shows ERROR. To explicitly use the portable backend, run `bash run.sh --cpu`. On other platforms YOLOE can use CUDA-enabled PyTorch, with CPU ONNX Runtime for pose.
+The live status shows TRT after a worker returns results. Tracked updates can reuse detections. Camera capture, coordinate transforms, filtering, drawing, optical flow and the gesture classifier, face and depth passes use CPU. The additional 3D hand pass tries a local TensorRT engine and falls back to ONNX Runtime if engine preparation fails. Ollama manages its own device. A GPU setup failure stops the forced update. A live worker failure shows ERROR. To explicitly use the portable backend, run `bash run.sh --cpu`. On other platforms YOLOE can use CUDA-enabled PyTorch, with CPU ONNX Runtime for pose.
 
 ## Troubleshooting
 

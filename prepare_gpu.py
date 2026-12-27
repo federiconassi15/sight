@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from acceleration import CACHE, SHAPES, Engine, build, engine_path
+from acceleration import CACHE, SHAPES, Engine, build, engine_path, input_shape
 
 
 def prune(model, outputs):
@@ -127,7 +127,7 @@ def export(key, path):
 
 def verify(key):
     engine = Engine(key)
-    out = engine.run(np.zeros((1, 3, *SHAPES[key]), np.float32))
+    out = engine.run(np.zeros(input_shape(key), np.float32))
     if not all(np.isfinite(v).all() for v in out):
         raise RuntimeError("Nonfinite output from " + key)
     print("GPU inference passed:", key, flush=True)
@@ -157,8 +157,36 @@ def prepare():
             subprocess.run(cmd + ["verify", key], check=True)
 
 
+def optional_hand():
+    import hashlib
+
+    from extras import HAND, MODELS, ROOT
+
+    path = ROOT / HAND
+    if (
+        not path.exists()
+        or hashlib.sha256(path.read_bytes()).hexdigest() != MODELS[HAND][1]
+    ):
+        return
+    key = "hand3d"
+    cmd = [sys.executable, __file__]
+    if (
+        engine_path(key).exists()
+        and subprocess.run(cmd + ["verify", key], check=False).returncode == 0
+    ):
+        return
+    print("Preparing optimized 3D hand engine on Jetson", flush=True)
+    subprocess.run(cmd + ["build", key, str(path)], check=True)
+    subprocess.run(cmd + ["verify", key], check=True)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         prepare()
+        try:
+            optional_hand()
+        except subprocess.CalledProcessError:
+            engine_path("hand3d").unlink(missing_ok=True)
+            print("3D hand engine unavailable, using ONNX for refinement")
     else:
         {"export": export, "build": build, "verify": verify}[sys.argv[1]](*sys.argv[2:])

@@ -134,14 +134,23 @@ def main(args):
                         )
                     shown, last = now, stamp
                     data = {}
-                    status = []
+                    status = [
+                        f"Camera {camera.rate:.0f} fps"
+                        if camera.rate
+                        else "Camera starting"
+                    ]
                     object_stamp = stamp
                     for i, w in enumerate(workers):
-                        if w.active:
+                        if w.active and ui.reader.image is None:
                             w.submit((stamp, frame))
                             ts, items, state = w.latest
                             if ts and (
-                                now - ts < args.expire
+                                now - ts
+                                < (
+                                    min(0.26, args.expire)
+                                    if w.kind == "hands"
+                                    else args.expire
+                                )
                                 or (
                                     w.kind == "objects"
                                     and now - w.finished < args.expire
@@ -156,6 +165,8 @@ def main(args):
                         else:
                             state = "off"
                         status.append(f"{i + 1} {w.kind} {state}")
+                    if camera.rate and camera.rate < args.fps * 0.8:
+                        status[0] += " (below target)"
                     if args.detail:
                         status.append("DETAIL")
                     if ui.hot:
@@ -183,6 +194,9 @@ def main(args):
                     restart = True
                     break
             key = cv.waitKey(15 if waiting else 1) & 255
+            if key == 27 and ui.reader.image is not None:
+                ui.key(key)
+                continue
             if (
                 key in (27, ord("q"))
                 or cv.getWindowProperty("Sight", cv.WND_PROP_VISIBLE) < 1
@@ -197,12 +211,12 @@ def main(args):
                 )
             if key != 255:
                 ui.key(key)
-                for w, enabled in zip(workers, ui.flags):
-                    if w.active != enabled:
-                        w.latest = (0, [], "resuming")
-                    w.active = enabled
+            for w, enabled in zip(workers, ui.flags):
+                if w.active != enabled:
+                    w.latest = (0, [], "resuming")
+                w.active = enabled
     finally:
-        for job in (ui.world, ui.identity, ui.mask, ui.depth, ui.update):
+        for job in (ui.reader.job, ui.identity, ui.mask, ui.depth, ui.update):
             if job.busy:
                 job.thread.join(timeout=2)
         camera.stop.set()

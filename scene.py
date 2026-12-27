@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from functools import lru_cache
+from threading import Lock
 from urllib.request import Request, urlopen
 
 import cv2 as cv
@@ -42,15 +44,44 @@ def segment(frame, box):
     return fg.astype(bool) if 0.15 < fg.mean() < 0.985 else None
 
 
+@lru_cache(maxsize=1)
+def reader():
+    from rapidocr_onnxruntime import RapidOCR
+
+    return RapidOCR(
+        intra_op_num_threads=1, inter_op_num_threads=1, det_limit_side_len=640
+    )
+
+
+_ocr_lock = Lock()
+
+
+def neural_text(crop, lines=False):
+    try:
+        # Keep small lettering legible without feeding the full camera stream to OCR.
+        scale = min(2.0, 900 / max(crop.shape[:2]))
+        resized = cv.resize(
+            crop, None, fx=scale, fy=scale, interpolation=cv.INTER_CUBIC
+        )
+        with _ocr_lock:
+            rows, _ = reader()(resized)
+        return ("\n" if lines else " ").join(
+            line[1] for line in (rows or []) if line[2] > 0.69
+        )
+    except Exception as exc:  # noqa: BLE001 - optional OCR
+        print("RapidOCR unavailable", exc)
+        return ""
+
+
 def read_crop(crop):
-    evidence = []
+    evidence = [neural_text(crop)]
     try:
         import zxingcpp
 
         evidence.extend(code.text[:60] for code in zxingcpp.read_barcodes(crop)[:2])
     except ImportError:
         pass
-    if shutil.which("tesseract"):
+    if not marking(evidence[0]) and shutil.which("tesseract"):
         gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
         scale = min(3, 1100 / max(gray.shape))
         image = cv.resize(gray, None, fx=scale, fy=scale, interpolation=cv.INTER_CUBIC)
@@ -112,7 +143,7 @@ def identify(crop, llama=False):
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urlopen(req, timeout=40) as response:
+    with urlopen(req, timeout=20) as response:
         out = json.load(response)
         raw = out["choices"][0]["message"]["content"] if llama else out["response"]
         answer = json.loads(raw[raw.index("{") : raw.rindex("}") + 1])
@@ -162,9 +193,15 @@ def marking(text):
 
 def inspect_crop(crop, llama):
     text = read_crop(crop)
+    visible = marking(text)
+    if visible and any(c.isdigit() for c in visible):
+        return visible, text
     try:
         answer = identify(crop, llama)
-        return specific(answer, text) or marking(text), text or "No verified markings"
+        result = specific(answer, text)
+        if visible and visible.lower() not in result.lower():
+            result = visible + " " + result
+        return result.strip(), text or "No verified markings"
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
         return marking(
             text

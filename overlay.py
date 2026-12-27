@@ -108,7 +108,8 @@ def render(frame, data, status, fps, note=""):
         tag(im, 19, 64, "FINGERS" if hands else "NO HANDS", INK, WHITE, 0.49)
     if fps is not None:
         tag(im, im.shape[1] - 115, 10, f"{fps:.1f} FPS")
-    tag(im, 10, im.shape[0] - 34, status)
+    if status:
+        tag(im, 10, im.shape[0] - 34, status)
     if note:
         tag(im, 10, im.shape[0] - 68, note, INK, GOLD, 0.62)
     return im

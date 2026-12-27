@@ -13,6 +13,10 @@ ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
 MODELS = {
+    "gesture.task": (
+        "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
+        "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482",
+    ),
     HAND: (
         ZOO + "handpose_estimation_mediapipe/" + HAND,
         "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c",
@@ -58,9 +62,71 @@ def session(name):
     )
 
 
-class World:
+class Classifier:
+    """MediaPipe pretrained embedding and gesture heads for image + metric joints."""
+
     def __init__(self):
-        self.net = session(HAND)
+        import io
+        import zipfile
+
+        from ai_edge_litert.interpreter import Interpreter
+
+        with (
+            zipfile.ZipFile(ROOT / "gesture.task") as bundle,
+            zipfile.ZipFile(
+                io.BytesIO(bundle.read("hand_gesture_recognizer.task"))
+            ) as assets,
+        ):
+            self.embed = Interpreter(
+                model_content=assets.read("gesture_embedder.tflite"), num_threads=1
+            )
+            self.classify = Interpreter(
+                model_content=assets.read("canned_gesture_classifier.tflite"),
+                num_threads=1,
+            )
+        for t in (self.embed, self.classify):
+            t.allocate_tensors()
+        self.inputs = {d["name"]: d["index"] for d in self.embed.get_input_details()}
+        self.embedding = self.embed.get_output_details()[0]["index"]
+        self.input = self.classify.get_input_details()[0]["index"]
+        self.output = self.classify.get_output_details()[0]["index"]
+
+    def __call__(self, coords, side, xyz):
+        for name, value in [("hand", coords), ("world_hand", xyz)]:
+            normalized = (value - value[0]) / max(
+                1e-6, np.ptp(value[:, :2], axis=0).max()
+            )
+            self.embed.set_tensor(
+                self.inputs[name], normalized[None].astype(np.float32)
+            )
+        self.embed.set_tensor(self.inputs["handedness"], side.astype(np.float32))
+        self.embed.invoke()
+        self.classify.set_tensor(self.input, self.embed.get_tensor(self.embedding))
+        self.classify.invoke()
+        scores = self.classify.get_tensor(self.output)[0]
+        return int(scores.argmax()), float(scores.max())
+
+
+class World:
+    def __init__(self, accelerated=False):
+        self.engine = None
+        if accelerated:
+            import acceleration as gpu
+
+            if gpu.engine_path("hand3d").exists():
+                try:
+                    self.engine = gpu.Engine("hand3d")
+                except RuntimeError as err:
+                    print("Hand refinement", err)
+        if self.engine is None:
+            self.net = session(HAND)
+        self.gesture = None
+        try:
+            if (ROOT / "gesture.task").exists():
+                self.gesture = Classifier()
+        except (RuntimeError, ImportError, ValueError, OSError) as exc:
+            print("Gesture classifier unavailable", exc)
+        self.label = (0, 0.0)
 
     def __call__(self, frame, p):
         # Rotate the crop so fingers point up, then undo the rotation on all world landmarks.
@@ -74,16 +140,23 @@ class World:
         center = (local.max(0) + local.min(0)) / 2
         matrix = np.column_stack((rotation * scale, 112 - center * scale))
         crop = cv.warpAffine(frame, matrix, (224, 224))
-        raw, conf, _, world = self.net.run(
-            None, {"input_1": crop[None, :, :, ::-1].astype(np.float32) / 255}
+        tensor = np.ascontiguousarray(crop[None, :, :, ::-1], dtype=np.float32) / 255
+        raw, conf, side, world = (
+            self.engine.run(tensor)
+            if self.engine
+            else self.net.run(None, {"input_1": tensor})
         )
         if conf.item() < 0.48 or not np.isfinite(world).all():
             return None
         delta = raw.reshape(-1, 3)[:, :2] - (local - center) * scale - 112
         if np.median(np.linalg.norm(delta, axis=1)) > 36:
             return None
-        xyz = world.reshape(-1, 3)
+        xyz = world.reshape(-1, 3).copy()
         xyz[:, :2] = xyz[:, :2] @ rotation
+        if self.gesture:
+            coords = raw.reshape(-1, 3).copy()
+            coords[:, :2] = (coords[:, :2] - 112) @ rotation
+            self.label = self.gesture(coords, side, xyz)
         return xyz
 
 

@@ -38,6 +38,34 @@ class Job:
         self.thread.start()
 
 
+def negotiate(cap, fps):
+    # Ask the driver for discrete modes, prefer resolution once target rate is met.
+    cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
+
+    def mode(width, height, rate):
+        cap.set(cv.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv.CAP_PROP_FRAME_HEIGHT, height)
+        cap.set(cv.CAP_PROP_FPS, rate)
+        return (
+            cap.get(cv.CAP_PROP_FPS),
+            cap.get(cv.CAP_PROP_FRAME_WIDTH),
+            cap.get(cv.CAP_PROP_FRAME_HEIGHT),
+        )
+
+    choices = []
+    for width, height in [(1280, 720), (960, 540), (640, 480)]:
+        for rate in dict.fromkeys([fps, 60, 30]):
+            actual, w, h = mode(width, height, rate)
+            if actual >= fps and w >= 640:
+                return
+            if w >= 640 and 0 < actual <= 240:
+                choices.append((actual, w * h, width, height, rate))
+    if choices:
+        mode(*max(choices)[2:])
+    else:
+        mode(1280, 720, fps)
+
+
 def open_camera(source, fps):
     devices = [source] if source != "auto" else sorted(Path("/dev").glob("video*"))
     for dev in map(str, devices):
@@ -45,12 +73,7 @@ def open_camera(source, fps):
         if cap.isOpened():
             cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
             if dev.isdigit() or dev.startswith("/dev/"):
-                cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
-                cap.set(cv.CAP_PROP_FRAME_WIDTH, 1280)
-                cap.set(cv.CAP_PROP_FRAME_HEIGHT, 720)
-                cap.set(cv.CAP_PROP_FPS, fps)
-                if 0 < cap.get(cv.CAP_PROP_FPS) < fps:
-                    cap.set(cv.CAP_PROP_FPS, 60)
+                negotiate(cap, fps)
             if cap.read()[0]:
                 print(
                     "Sight camera",
@@ -68,18 +91,27 @@ class Camera(threading.Thread):
         super().__init__(daemon=True)
         self.source, self.fps = source, fps
         self.latest = None
+        self.rate = 0
         self.stop = threading.Event()
 
     def run(self):
         while not self.stop.is_set():
             cap = open_camera(self.source, self.fps)
             if cap:
+                start = monotonic()
+                count = 0
                 try:
                     while not self.stop.is_set():
                         ok, frame = cap.read()
                         if not ok:
                             break
-                        self.latest = (monotonic(), frame)
+                        now = monotonic()
+                        self.latest = (now, frame)
+                        count += 1
+                        if now - start >= 1:
+                            self.rate = count / (now - start)
+                            count = 0
+                            start = now
                 finally:
                     cap.release()
             self.latest = None

@@ -9,6 +9,12 @@ import cv2 as cv
 import numpy as np
 
 CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
+
+
+def input_shape(key):
+    return (1, 224, 224, 3) if key == "hand3d" else (1, 3, *SHAPES[key])
+
+
 SHAPES = {
     "hands-det": (320, 320),
     "hands-pose": (256, 256),
@@ -96,7 +102,7 @@ class Engine:
         (self.input,) = [
             n for n in names if self.engine.get_tensor_mode(n) == trt.TensorIOMode.INPUT
         ]
-        shape = (1, 3, *SHAPES[key])
+        shape = input_shape(key)
         if -1 in self.engine.get_tensor_shape(
             self.input
         ) and not self.ctx.set_input_shape(self.input, shape):
@@ -116,6 +122,8 @@ class Engine:
         if self.host[self.input].shape != shape:
             raise RuntimeError("Unexpected input shape")
         self.outputs = [n for n in names if n != self.input]
+        if key == "hand3d":
+            self.outputs = ["Identity", "Identity_1", "Identity_2", "Identity_3"]
         if key.endswith("-pose"):
             self.outputs = ["simcc_x", "simcc_y"]
         if key.startswith("objects"):
@@ -194,7 +202,7 @@ def build(key, path):
     inp = network.get_input(0)
     if -1 in inp.shape:
         profile = builder.create_optimization_profile()
-        shape = (1, 3, *SHAPES[key])
+        shape = input_shape(key)
         profile.set_shape(inp.name, shape, shape, shape)
         config.add_optimization_profile(profile)
     plan = builder.build_serialized_network(network, config)
