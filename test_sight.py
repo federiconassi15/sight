@@ -1,0 +1,67 @@
+import unittest
+from types import SimpleNamespace
+
+import numpy as np
+
+from overlay import render
+from sight import Worker
+from vision import Hands, fingers, pose_adapter, total
+
+
+def pose(n):
+    p = np.zeros((21, 2))
+    p[1:5] = [(-15, 25), (-35, 45), (-60, 65), (-85, 85) if n == 5 else (-20, 68)]
+    for j, x in enumerate((-40, 0, 30, 60)):
+        start = 5 + 4 * j
+        p[start : start + 4] = (
+            [(x, 100), (x, 145), (x, 178), (x, 200)]
+            if n > j
+            else [(x, 100), (x, 135), (x + 8, 118), (x + 6, 91)]
+        )
+    return p, np.ones(21)
+
+
+class Tests(unittest.TestCase):
+    def test_both_hands(self):
+        for n in range(11):
+            a, b = pose(min(n, 5)), pose(max(n - 5, 0))
+            b[0][:, 0] += 300
+            self.assertEqual(total(Hands().update([a, b])), n)
+
+    def test_rotation_and_mirror(self):
+        for n in range(6):
+            p, _ = pose(n)
+            for theta in np.arange(0, 6, 0.2):
+                c, s = np.cos(theta), np.sin(theta)
+                self.assertEqual(sum(fingers(p @ np.array([[c, s], [s, -c]]))), n)
+
+    def test_unknown(self):
+        p, s = pose(3)
+        s[8] = 0.05
+        self.assertIsNone(total(Hands().update([(p, s)])))
+        self.assertIsNone(total([]))
+        self.assertEqual(total(Hands().update([pose(0)])), 0)
+
+    def test_missing_detection(self):
+        model = SimpleNamespace(det_model=lambda _: [])
+        self.assertEqual(pose_adapter(model, 2)(None), [])
+
+    def test_drop_old_frame(self):
+        worker = Worker("hands", None)
+        worker.submit((0, None))
+        worker.submit((1, None))
+        self.assertEqual(worker.pending.get_nowait()[0], 1)
+
+    def test_draw(self):
+        frame = np.zeros((480, 640, 3), np.uint8)
+        out = render(
+            frame,
+            {
+                "hands": Hands().update([pose(3)]),
+                "objects": [((5, 5, 280, 300), "cup", 0.9)],
+            },
+            "ready",
+            25,
+        )
+        self.assertTrue(out.any())
+        self.assertFalse(frame.any())

@@ -1,1 +1,55 @@
-# sight
+# Sight
+
+A local Linux webcam viewer for object detection, hand tracking and body pose. The large amber number adds the extended fingers on up to two visible hands. A fist reads **0**, no hands reads **--**, and **?** means the landmarks are uncertain. Each wrist gets its own count. L and R use the closest confident body wrist when available.
+
+## Install on the Jetson desktop
+
+Connect the USB webcam, open a terminal on the graphical desktop and run
+
+```bash
+git clone https://github.com/federiconassi15/sight.git && cd sight && bash install.sh
+```
+
+Use Python 3.10–3.12 with venv, Git, libGL and an X11 or XWayland desktop. On Ubuntu, if dependencies are missing, run
+`sudo apt install git python3-venv libgl1 libxcb-cursor0`.
+Allow several GB for dependencies and pretrained weights. No training or reference images are needed. The installer uses a project virtual environment with access to system packages, downloads YOLOE, checks its checksum, warms up the models on a blank frame and launches when DISPLAY is set. RTMLib caches its own checkpoints under ~/.cache/rtmlib. Start again with `bash run.sh`.
+
+| Control | Action |
+|---|---|
+| 1 / 2 / 3 | Toggle hands, body or objects independently |
+| F | Fullscreen |
+| Click a box | Ask local Qwen about the smallest box under the pointer |
+| I / C | Inspect the whole frame or clear the answer |
+| Q / Esc | Quit |
+
+Qwen is optional. When an Ollama server is installed and running locally the installer pulls [qwen3-vl:2b](https://ollama.com/library/qwen3-vl:2b). Otherwise install Ollama separately and run `ollama pull qwen3-vl:2b` to enable inspection. The app sends only requested images to localhost and asks Ollama to unload afterward. A model guess can be wrong, especially when markings are unreadable. On memory-constrained machines, skip inspection. Sight does not record webcam footage.
+
+## What runs
+
+- Green boxes come from [YOLOE-26s prompt-free](https://docs.ultralytics.com/models/yoloe/). Its 4,585 tags include concepts as well as objects. Four scene/action tags are suppressed in vision.py. Lower confidence increases false positives.
+- Cyan lines show body and foot connections from RTMW via [RTMLib](https://github.com/Tau-J/rtmlib). The model returns 133 points per person. Face mesh points are omitted to avoid clutter.
+- Amber lines connect 21 points per hand from a separate RTMDet + RTMPose pipeline. Finger angles and palm-relative distances produce the count. Hold hands facing the camera with fingers separated. Edge-on poses, overlapping hands and folded thumbs can fool the 2D estimate. If two people are visible, their hands may be combined.
+- Each worker processes the latest available frame. Overlays can trail fast motion. The top FPS is preview speed. The bottom times measure inference separately. Pose overlays expire after 1.5 seconds. Slow object results can remain up to 1.5 seconds after completion, with a default four-second capture-age limit. The default object input size is 416 on CPU or 640 on CUDA.
+
+YOLOE selects CUDA FP16 when available. Generic ARM PyTorch wheels may be CPU-only. Check the printed device. For GPU acceleration use a compatible JetPack PyTorch and torchvision pair, then recreate the environment if needed. Pose and hands run on ONNX Runtime CPU. No TensorRT engine is required. Desktop ARM64, CUDA and the optional Ollama path need hardware validation.
+
+## Troubleshooting
+
+```bash
+bash run.sh --camera /dev/video0
+bash run.sh --cpu --size 416 --expire 3
+bash run.sh --conf 0.50
+bash run.sh --camera http://CAMERA_IP:81/stream
+```
+
+The last example accepts an OpenCV-readable MJPEG stream. Replace CAMERA_IP with your ESP32 camera's address. Network reads can block during reconnect. For a USB camera check /dev/video* permissions, close other camera apps and try another index. If the window says ERROR, read the terminal traceback. Use a graphical session for live viewing.
+
+## Checks
+
+```bash
+.venv/bin/python -m unittest -v
+bash run.sh --check blank
+.venv/bin/python smoke.py photo.jpg --output annotated.jpg
+```
+
+The last command runs all three workers concurrently three times on a local photo and saves the final overlay. Use a new output filename to avoid overwriting an image. Model licenses remain with the upstream projects.
