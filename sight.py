@@ -141,7 +141,11 @@ def main(args):
                     ]
                     object_stamp = stamp
                     for i, w in enumerate(workers):
-                        if w.active and ui.reader.image is None:
+                        if (
+                            w.active
+                            and ui.reader.image is None
+                            and (i == 0 or ui.aim.samples is None)
+                        ):
                             w.submit((stamp, frame))
                             ts, items, state = w.latest
                             if ts and (
@@ -158,6 +162,8 @@ def main(args):
                                 )
                             ):
                                 data[w.kind] = items
+                                if w.kind == "hands":
+                                    data["hand_stamp"] = ts
                                 if i == 2:
                                     object_stamp = ts
                             elif ts:

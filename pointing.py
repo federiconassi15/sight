@@ -9,7 +9,6 @@ from overlay import GOLD, INK, MINT, tag
 from vision import angle, distance
 
 HOME = Path.home() / ".local" / "share" / "sight"
-TARGETS = np.array([[0.12, 0.15], [0.88, 0.15], [0.88, 0.83], [0.12, 0.83], [0.5, 0.5]])
 IGNORE = {
     "person",
     "wall",
@@ -60,72 +59,6 @@ def extended(xyz):
         angle(xyz[5], xyz[6], xyz[8]) > 144
         and sum(angle(xyz[i], xyz[i + 1], xyz[i + 3]) < 135 for i in [9, 13, 17]) >= 2
     )
-
-
-def features(p, d, size):
-    # Project the forward ray onto a virtual plane near the camera. The five
-    # calibration targets absorb field of view, hand bias and camera mounting.
-    return p[8] / size + 0.56 * d[:2] / max(0.28, -d[2])
-
-
-class Aim:
-    def __init__(self, path=HOME / "aim.npy"):
-        self.path = path
-        self.matrix = None
-        self.samples = None
-        self.cursor = None
-        self.sample = None
-        self.buffer = []
-        try:
-            m = np.load(path)
-            if m.shape == (3, 2) and np.isfinite(m).all():
-                self.matrix = m
-        except (OSError, ValueError):
-            pass
-
-    def start(self):
-        self.samples = [] if self.samples is None else None
-        self.cursor = None
-        self.buffer.clear()
-
-    def save(self):
-        if self.samples is None or self.sample is None:
-            return "Point with one visible hand first"
-        if self.buffer and (
-            len(self.buffer) < 4 or np.max(np.std(self.buffer, axis=0)) > 0.085
-        ):
-            return "Hold steady on the cross, then Space"
-        self.samples.append(
-            np.median(self.buffer, axis=0) if self.buffer else self.sample.copy()
-        )
-        self.buffer.clear()
-        self.cursor = None
-        if len(self.samples) == len(TARGETS):
-            a = np.column_stack((self.samples, np.ones(len(TARGETS))))
-            self.samples = None
-            m, _, rank, _ = np.linalg.lstsq(a, TARGETS, rcond=None)
-            if rank < 3 or np.max(np.linalg.norm(a @ m - TARGETS, axis=1)) > 0.23:
-                return "Inconsistent aim - retry P"
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            np.save(self.path, m)
-            self.matrix = m
-            return "Aim calibrated"
-        return "Next marker"
-
-    def project(self, p, d, size):
-        raw = features(p, d, size)
-        self.sample = raw if self.cursor is None else 0.45 * self.cursor + 0.55 * raw
-        predicted = (
-            self.sample
-            if self.cursor is None
-            else self.sample
-            + np.clip((self.sample - self.cursor) * 0.32, -0.025, 0.025)
-        )
-        if self.samples is not None:
-            self.buffer = (self.buffer + [raw])[-9:]
-        self.cursor = self.sample
-        uv = np.r_[predicted, 1] @ self.matrix if self.matrix is not None else predicted
-        return uv * size
 
 
 def region(box, pt):

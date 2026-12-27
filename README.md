@@ -39,7 +39,15 @@ Press O or click READ TEXT. Drag over the lettering or press Space to scan the e
 
 ### Pointing
 
-Place the camera near the screen, keep your wrist and knuckles visible, and extend just the index finger. Press P, aim naturally at each of the five crosses, pause briefly and press Space once per target. Hold each point steady so the sampler can take a median. Successful calibration selects screen-only targeting. V allows sideways targeting again. Recalibrate after moving the camera or changing your seating position. Use one pointing hand at a time. The amber arrow shows the inferred direction. Green marks a hit and the label gives one of nine areas within the box. Amber alone means no confirmed object under the cursor.
+Screen pointing uses a new profile. The previous five-point calibration is ignored. For best results keep the camera fixed near the display and use the same hand, seating position and window size for calibration and normal use.
+
+1. Press **P**. Extend your index finger toward the cross, with the other fingers curled and wrist in view. Keep your aiming hand still and use the other hand for Space.
+2. When the cross turns green press **Space**. Follow nine markers across the video. Backspace repeats the previous marker and P cancels.
+3. Aim at three fresh markers the same way. These measure accuracy separately. Sight reports mean miss as a percentage of the video diagonal. It keeps the previous profile if the mean exceeds 5.5%, any check misses by more than 9%, or the initial fit is inconsistent.
+
+Sight learns from image position, wrist, palm scale and 3D index direction. It compares prediction errors when leaving each marker out and penalizes shaky signals. Calibration ignores repeated copies of the same hand measurement. The live cursor filters small movements and responds faster to larger ones. The ring location is independent of object detections. Green indicates a matching object. Amber means the cursor has no match. Right click can restrict selection to a single object. C releases it.
+
+**V** switches explicitly between calibrated screen aim and sideways scene targeting. Sideways mode estimates where a finger extended across the camera view meets an object. Screen aim is the default. Profiles are kept locally per camera source. A changed aspect ratio requires recalibration. Press P again after moving the camera or switching hands.
 
 The [OpenCV Zoo hand model](https://github.com/opencv/opencv_zoo/tree/main/models/handpose_estimation_mediapipe) predicts wrist-relative 3D joints from rotated RTM hand crops. Each refinement uses the same frame as the 2D joints. A MediaPipe gesture embedding and classifier complement finger bend, reach and thumb spread. Forward gestures use a calibrated projection of the index ray onto the video. Sideways gestures estimate the middle of the ray's intersection with a foreground region. The tint and ring are drawn on the live video and clipped to a GrabCut foreground estimate when available, otherwise to the box. This is a monocular estimate. A hidden fingertip, clutter, mirrors or overlapping objects can cause misses. Depth is displayed as a relative range for the selected item. It does not measure a physical ray intersection.
 

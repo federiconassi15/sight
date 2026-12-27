@@ -9,6 +9,7 @@ import cv2 as cv
 import numpy as np
 
 import pointing as pt
+from aim import TARGETS, Aim
 from console import Console
 from people import Gallery
 from runtime import pull
@@ -156,19 +157,31 @@ class LiveTests(unittest.TestCase):
     def test_calibration(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "calibration.npy"
-            aim = pt.Aim(path)
+            aim = Aim(path)
             aim.start()
-            for pt2 in pt.TARGETS:
-                aim.sample = pt2 * [-1, 1] + [1, 0]
-                aim.save()
+            size = np.array([1280, 720])
+            d = np.array([0.0, 0.0, -1.0])
+            for i, pt2 in enumerate(TARGETS):
+                p, _ = pose(1)
+                p += size * (pt2 * [-1, 1] + [1, 0]) - p[8]
+                for k in range(10):
+                    aim.project(p, d, size, i + k * 0.04)
+                result = aim.save()
+            self.assertIn("Calibrated", result)
+            loaded = Aim(path)
+            p += size * [0.36, 0.06]
             self.assertTrue(
-                np.allclose([0.9, 0.45, 1] @ pt.Aim(path).matrix, [0.1, 0.45])
+                np.allclose(
+                    loaded.project(p, d, size, 20) / size, [0.1, 0.45], atol=0.004
+                )
             )
             aim.start()
-            for _ in range(5):
-                aim.sample = np.zeros(2)
+            for i in range(9):
+                for k in range(10):
+                    aim.project(p, d, size, i + k * 0.04)
                 result = aim.save()
             self.assertIn("retry", result)
+            self.assertTrue(np.array_equal(loaded.matrix, Aim(path).matrix))
 
     def test_holding(self):
         p, _s = pose(0)
