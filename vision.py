@@ -4,6 +4,8 @@ from collections import deque
 
 import numpy as np
 
+from tracking import Objects, TrackedPose
+
 
 def distance(a, b):
     return float(np.linalg.norm(a - b))
@@ -37,9 +39,12 @@ def fingers(p):
 
 
 def gesture(bits):
+    if bits and bits[1:] == (True, False, False, False):
+        return "Pointing"
+    if bits and bits[1:] == (False, True, False, False):
+        return "Middle finger"
     return {
         (False, True, True, False, False): "V",
-        (False, True, False, False, False): "Point",
         (True,) * 5: "Open",
         (False,) * 5: "Fist",
         (True, False, False, False, False): "Thumb",
@@ -78,13 +83,7 @@ def total(hands):
 
 
 def pose_adapter(model, limit):
-    def predict(frame):
-        boxes = model.det_model(frame)
-        if not len(boxes):
-            return []
-        return list(zip(*model.pose_model(frame, bboxes=boxes[:limit])))
-
-    return predict
+    return TrackedPose(model, limit)
 
 
 def load(kind, args):
@@ -94,7 +93,8 @@ def load(kind, args):
 
         torch.set_num_threads(2)
         device = "cuda:0" if torch.cuda.is_available() and not args.cpu else "cpu"
-        model = YOLOE(args.weights)
+        weights = args.weights or "yoloe-26s-seg-pf.pt"
+        model = YOLOE(weights)
         print("Objects on", device, flush=True)
 
         def detect(frame):
@@ -103,18 +103,18 @@ def load(kind, args):
                 device=device,
                 verbose=False,
                 conf=args.conf,
-                imgsz=args.size or (416 if device == "cpu" else 640),
+                imgsz=640
+                if getattr(args, "detail", False)
+                else args.size or (384 if device == "cpu" else 512),
                 quantize=16 if device != "cpu" else None,
                 max_det=40,
             )[0]
             return [
                 (tuple(map(int, row[:4])), output.names[int(row[-1])], float(row[-2]))
                 for row in output.boxes.data.cpu().numpy()
-                if output.names[int(row[-1])]
-                not in {"darkness", "sew", "applause", "lightness"}
             ]
 
-        return detect
+        return Objects(detect, args)
     import onnxruntime as ort
     from rtmlib import Hand, Wholebody
 

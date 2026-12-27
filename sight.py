@@ -14,6 +14,7 @@ import cv2 as cv
 import numpy as np
 
 import vision
+from lip_capture import LipClip
 from overlay import render, tag
 
 KINDS = ("hands", "body", "objects")
@@ -49,14 +50,14 @@ class Worker(threading.Thread):
                 started = monotonic()
                 result = predict(frame)
                 self.finished = monotonic()
+                cached = getattr(predict, "reused", False)
                 self.latest = (
                     timestamp,
                     result,
-                    f"{(monotonic() - started) * 1000:.0f}ms",
+                    "tracked" if cached else f"{(monotonic() - started) * 1000:.0f}ms",
                 )
-                # Give other workers CPU time between consecutive pose passes.
-                if self.kind != "objects":
-                    sleep(0.045)
+                if cached or not result:
+                    sleep(0.035)
         except Exception:  # noqa: BLE001 - isolate optional model failures
             traceback.print_exc()
             self.latest = (0, [], "ERROR - see terminal")
@@ -144,6 +145,7 @@ def main(args):
     for worker in workers:
         worker.start()
     inspector = Inspector()
+    lips = LipClip()
     cap = None
     last = retry = fps = 0
     full = False
@@ -196,12 +198,17 @@ def main(args):
                     elif stamp:
                         state = "lag"
                     status.append(f"{i} {w.kind} {state}")
+                if getattr(args, "detail", False):
+                    status.append("DETAIL")
                 current = frame, data.get("objects", [])
                 im = render(frame, data, "   ".join(status), fps, inspector.message)
+                lips.draw(im, frame, now)
             else:
                 if cap is not None:
                     cap.release()
                 cap = current = None
+                if lips.started is not None:
+                    lips.toggle()
                 im = np.zeros((720, 1280, 3), np.uint8)
                 tag(
                     im,
@@ -229,7 +236,12 @@ def main(args):
                 )
             if key == ord("i") and ok:
                 inspector.inspect(frame)
+            if key == ord("d"):
+                args.detail = not getattr(args, "detail", False)
+            if key == ord("l") and ok:
+                lips.toggle()
             if key == ord("c"):
+                lips.message = ""
                 inspector.message = ""
     finally:
         if cap is not None:
@@ -253,5 +265,6 @@ if __name__ == "__main__":
     parser.add_argument("--expire", default=1.5, type=float)
     parser.add_argument("--conf", default=0.36, type=float)
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--detail", action="store_true")
     parser.add_argument("--weights", default="yoloe-26s-seg-pf.pt")
     main(parser.parse_args())

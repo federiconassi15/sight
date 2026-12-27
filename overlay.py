@@ -83,6 +83,18 @@ def render(frame, data, status, fps, note=""):
                 side = nearest[1]
                 wrists = [w for w in wrists if w is not nearest]
         label = "?" if bits is None else f"{sum(bits)} {gesture(bits)}"
+        if gesture(bits) == "Pointing" and min(s[6], s[8]) > 0.32:
+            direction = p[8] - p[6]
+            end = p[8] + direction * 100 / max(1, distance(p[8], p[6]))
+            cv.arrowedLine(
+                im,
+                tuple(p[8].astype(int)),
+                tuple(end.astype(int)),
+                GOLD,
+                3,
+                cv.LINE_AA,
+                tipLength=0.17,
+            )
         tag(im, *p[0], f"{side}  {label}".strip(), GOLD, INK, 0.65)
     count = total(hands)
     if "hands" in data:
