@@ -47,7 +47,13 @@ An extended index shows a pointing arrow in image coordinates. The middle-finger
 - Amber lines connect 21 points per hand from a separate RTMDet + RTMPose pipeline. Finger angles and palm-relative distances produce the count. Hold hands facing the camera with fingers separated. Edge-on poses, overlapping hands and folded thumbs can fool the 2D estimate. If two people are visible, their hands may be combined.
 - Each worker processes the latest available frame. Overlays can trail fast motion. The top FPS is preview speed. The bottom times show worker update costs. Cached boxes are marked separately. Pose overlays expire after 1.5 seconds. Slow object results can remain up to 1.5 seconds after completion, with a default four-second capture-age limit. The default object input size is 384 on CPU or 512 on CUDA.
 
-YOLOE selects CUDA FP16 when available. Generic ARM PyTorch wheels may be CPU-only. Check the printed device. For GPU acceleration use a compatible JetPack PyTorch and torchvision pair, then recreate the environment if needed. Pose and hands run on ONNX Runtime CPU. No TensorRT engine is required. Desktop ARM64, CUDA and the optional Ollama path need hardware validation.
+## Jetson GPU
+
+Close the old window and run `cd ~/sight && git pull --ff-only && bash update.sh --gpu`. The update uses your existing environment and JetPack packages, and may ask for sudo to install missing NVIDIA bindings. Keep the Jetson powered during the first build. Subsequent runs use `bash run.sh`.
+
+On Jetson, Sight uses CUDA via TensorRT for the hand detector, hand pose, person detector, whole-body pose and YOLOE, even with CPU-only PyTorch. The updater builds one engine at a time, verifies each with actual inference and caches plans under ~/.cache/sight/trt-v1. Two YOLOE plans cover 512 and 640 (D). The box-only export keeps the best label per candidate. TensorRT 10 can select FP16 tactics. Engines are device-specific. Never copy them from another system.
+
+The live status shows TRT after a worker returns results. Tracked updates can reuse detections. Camera capture, coordinate transforms, filtering, drawing, optical flow and the optional lip decoder use CPU. Ollama manages its own device. A GPU setup failure stops the forced update. A live worker failure shows ERROR. To explicitly use the portable backend, run `bash run.sh --cpu`. On other platforms YOLOE can use CUDA-enabled PyTorch, with CPU ONNX Runtime for pose.
 
 ## Troubleshooting
 

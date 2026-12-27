@@ -88,6 +88,7 @@ def clean(boxes):
     result = []
     for box, label, score in sorted(boxes, key=lambda row: -row[2]):
         if label in {
+            "squeeze",
             "darkness",
             "sew",
             "applause",

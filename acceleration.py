@@ -1,0 +1,297 @@
+"""JetPack TensorRT backend. One CUDA stream and context per worker/model."""
+
+import ctypes as ct
+import os
+from ctypes.util import find_library
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
+SHAPES = {
+    "hands-det": (320, 320),
+    "hands-pose": (256, 256),
+    "body-det": (416, 416),
+    "body-pose": (256, 192),
+    "objects-512": (512, 512),
+    "objects-640": (640, 640),
+}
+
+
+def jetson():
+    return Path("/etc/nv_tegra_release").exists() or b"tegra" in (
+        Path("/proc/device-tree/compatible").read_bytes()
+        if Path("/proc/device-tree/compatible").exists()
+        else b""
+    )
+
+
+def use_gpu(args):
+    return not args.cpu and (getattr(args, "gpu", False) or jetson())
+
+
+def engine_path(key):
+    import tensorrt as trt
+
+    return CACHE / f"{key}-{trt.__version__}.engine"
+
+
+def cuda_runtime():
+    for name in (
+        find_library("cudart"),
+        "libcudart.so",
+        "libcudart.so.13",
+        "libcudart.so.12",
+    ):
+        if not name:
+            continue
+        try:
+            return ct.CDLL(name)
+        except OSError:
+            continue
+    raise RuntimeError("Missing CUDA runtime from JetPack")
+
+
+def check(status):
+    if status:
+        raise RuntimeError(f"CUDA runtime returned error {status}")
+
+
+def detector_rows(boxes, scores, iou):
+    # The HumanArt detector's first category is person. Hand detector has one class.
+    b = boxes[0].astype(np.float32)
+    conf = scores[0, :, 0].astype(np.float32)
+    xywh = b.copy()
+    xywh[:, 2:] -= b[:, :2]
+    ids = np.asarray(
+        cv.dnn.NMSBoxes(xywh.tolist(), conf.tolist(), 0.3, iou), dtype=int
+    ).reshape(-1)[:200]
+    return np.column_stack((b[ids], conf[ids]))[None]
+
+
+class Engine:
+    def __init__(self, key):
+        import tensorrt as trt
+
+        self.key = key
+        self.cuda = cuda_runtime()
+        self.stream = ct.c_void_p()
+        self.ptr = {}
+        check(self.cuda.cudaSetDevice(0))
+        check(self.cuda.cudaStreamCreate(ct.byref(self.stream)))
+        self.logger = trt.Logger(trt.Logger.WARNING)
+        self.runtime = trt.Runtime(self.logger)
+        self.engine = self.runtime.deserialize_cuda_engine(
+            engine_path(key).read_bytes()
+        )
+        if self.engine is None:
+            raise RuntimeError("Cannot deserialize " + key)
+        self.ctx = self.engine.create_execution_context()
+        if self.ctx is None:
+            raise RuntimeError("Cannot create execution context for " + key)
+        names = [
+            self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)
+        ]
+        (self.input,) = [
+            n for n in names if self.engine.get_tensor_mode(n) == trt.TensorIOMode.INPUT
+        ]
+        shape = (1, 3, *SHAPES[key])
+        if -1 in self.engine.get_tensor_shape(
+            self.input
+        ) and not self.ctx.set_input_shape(self.input, shape):
+            raise RuntimeError("Invalid input dimensions for " + key)
+        self.host = {}
+        for name in names:
+            dims = tuple(self.ctx.get_tensor_shape(name))
+            if min(dims) < 1:
+                raise RuntimeError(f"Unexpected shape {name}: {dims}")
+            a = np.empty(dims, dtype=trt.nptype(self.engine.get_tensor_dtype(name)))
+            ptr = ct.c_void_p()
+            check(self.cuda.cudaMalloc(ct.byref(ptr), ct.c_size_t(a.nbytes)))
+            self.ptr[name] = ptr
+            self.host[name] = a
+            if not self.ctx.set_tensor_address(name, ptr.value):
+                raise RuntimeError("Cannot bind " + name)
+        if self.host[self.input].shape != shape:
+            raise RuntimeError("Unexpected input shape")
+        self.outputs = [n for n in names if n != self.input]
+        if key.endswith("-pose"):
+            self.outputs = ["simcc_x", "simcc_y"]
+        if key.startswith("objects"):
+            self.outputs = ["xyxy", "confidence", "classes"]
+
+    def run(self, array):
+        src = self.host[self.input]
+        if array.shape != src.shape:
+            raise ValueError(f"{array.shape} vs {src.shape}")
+        np.copyto(src, array, casting="same_kind")
+        copy = self.cuda.cudaMemcpyAsync
+        check(
+            copy(
+                self.ptr[self.input],
+                ct.c_void_p(src.ctypes.data),
+                ct.c_size_t(src.nbytes),
+                1,
+                self.stream,
+            )
+        )
+        if not self.ctx.execute_async_v3(self.stream.value):
+            raise RuntimeError("TensorRT failed on " + self.key)
+        for n in self.outputs:
+            out = self.host[n]
+            check(
+                copy(
+                    ct.c_void_p(out.ctypes.data),
+                    self.ptr[n],
+                    ct.c_size_t(out.nbytes),
+                    2,
+                    self.stream,
+                )
+            )
+        check(self.cuda.cudaStreamSynchronize(self.stream))
+        return [self.host[n] for n in self.outputs]
+
+    def inference(self, img):
+        out = self.run(img.transpose(2, 0, 1)[None].astype(np.float32, copy=False))
+        if self.key.endswith("-det"):
+            boxes, scores = sorted(out, key=lambda a: a.shape[-1] != 4)
+            return [
+                detector_rows(boxes, scores, 0.65 if self.key == "body-det" else 0.6)
+            ]
+        return out
+
+    def close(self):
+        if self.stream.value:
+            self.cuda.cudaStreamSynchronize(self.stream)
+            for ptr in self.ptr.values():
+                self.cuda.cudaFree(ptr)
+            self.ptr.clear()
+            self.cuda.cudaStreamDestroy(self.stream)
+            self.stream = ct.c_void_p()
+
+    def __del__(self):
+        if getattr(self, "stream", None):
+            self.close()
+
+
+def build(key, path):
+    import tensorrt as trt
+
+    logger = trt.Logger(trt.Logger.WARNING)
+    builder = trt.Builder(logger)
+    network = builder.create_network(0)
+    parser = trt.OnnxParser(network, logger)
+    if not parser.parse(Path(path).read_bytes()):
+        raise RuntimeError(
+            "\n".join(str(parser.get_error(i)) for i in range(parser.num_errors))
+        )
+    config = builder.create_builder_config()
+    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 512 << 20)
+    if int(trt.__version__.split(".")[0]) < 11:
+        config.set_flag(trt.BuilderFlag.FP16)
+    config.builder_optimization_level = 2
+    inp = network.get_input(0)
+    if -1 in inp.shape:
+        profile = builder.create_optimization_profile()
+        shape = (1, 3, *SHAPES[key])
+        profile.set_shape(inp.name, shape, shape, shape)
+        config.add_optimization_profile(profile)
+    plan = builder.build_serialized_network(network, config)
+    if plan is None:
+        raise RuntimeError("TensorRT build failed for " + key)
+    dst = engine_path(key)
+    tmp = dst.with_suffix(".tmp")
+    tmp.write_bytes(bytes(plan))
+    os.replace(tmp, dst)
+
+
+def letterbox(frame, size):
+    h, w = frame.shape[:2]
+    gain = size / max(h, w)
+    rw, rh = max(1, round(w * gain)), max(1, round(h * gain))
+    x, y = (size - rw) // 2, (size - rh) // 2
+    im = np.full((size, size, 3), 114, np.uint8)
+    im[y : y + rh, x : x + rw] = cv.resize(frame, (rw, rh))
+    return cv.dnn.blobFromImage(im, 1 / 255, swapRB=True), gain, x, y
+
+
+def unpack(rows, names, shape, gain, x, y, threshold):
+    h, w = shape[:2]
+    result = []
+    for row in rows[0]:
+        if not np.isfinite(row[:6]).all() or row[4] < threshold:
+            continue
+        a, b, c, d = np.rint((row[:4] - [x, y, x, y]) / gain).astype(int)
+        box = (max(0, int(a)), max(0, int(b)), min(w, int(c)), min(h, int(d)))
+        if box[2] > box[0] and box[3] > box[1]:
+            result.append((box, names[int(row[5])], float(row[4])))
+        if len(result) >= 40:
+            break
+    return result
+
+
+def object_predictor(args):
+    import json
+
+    names = json.loads((CACHE / "names.json").read_text())
+    models = {}
+
+    def predict(frame):
+        size = 640 if getattr(args, "detail", False) or args.size == 640 else 512
+        if size not in models:
+            models.clear()
+            models[size] = Engine(f"objects-{size}")
+        blob, gain, x, y = letterbox(frame, size)
+        boxes, confidence, classes = models[size].run(blob)
+        return decode_objects(
+            boxes, confidence, classes, names, frame.shape, gain, x, y, args.conf
+        )
+
+    return predict
+
+
+def decode_objects(boxes, confidence, classes, names, shape, gain, x, y, threshold):
+    ids = np.flatnonzero(confidence[0, 0] >= threshold)
+    ids = ids[np.argsort(-confidence[0, 0, ids])]
+    rows = np.column_stack(
+        (boxes[0][:, ids].T, confidence[0, 0, ids], classes[0, 0, ids])
+    )
+    return unpack(rows[None], names, shape, gain, x, y, threshold)
+
+
+def pose_models(kind):
+    """Reuse RTMLib coordinate transforms without allocating ORT sessions."""
+    from types import SimpleNamespace
+
+    from rtmlib.tools import YOLOX, RTMDet, RTMPose
+
+    class Detector:
+        def __init__(self):
+            self.engine = Engine(kind + "-det")
+            self.model_input_size = SHAPES[kind + "-det"][::-1]
+            self.mean = (103.53, 116.28, 123.675)
+            self.std = (57.375, 57.12, 58.395)
+
+        def __call__(self, frame):
+            cls = RTMDet if kind == "hands" else YOLOX
+            img, ratio = cls.preprocess(self, frame)
+            rows = self.engine.inference(img)[0]
+            return rows[0, :, :4] / ratio
+
+    class Pose:
+        def __init__(self):
+            self.engine = Engine(kind + "-pose")
+            self.model_input_size = SHAPES[kind + "-pose"][::-1]
+            self.mean = (123.675, 116.28, 103.53)
+            self.std = (58.395, 57.12, 57.375)
+            self.to_openpose = False
+
+        preprocess = RTMPose.preprocess
+        postprocess = RTMPose.postprocess
+        __call__ = RTMPose.__call__
+
+        def inference(self, img):
+            return self.engine.inference(img)
+
+    return SimpleNamespace(det_model=Detector(), pose_model=Pose())

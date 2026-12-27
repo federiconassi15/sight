@@ -1,0 +1,164 @@
+"""Generate hardware-local TensorRT plans from Sight's pinned pretrained models."""
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+from acceleration import CACHE, SHAPES, Engine, build, engine_path
+
+
+def prune(model, outputs):
+    import onnx
+
+    needed = {o.name for o in outputs}
+    nodes = []
+    for node in reversed(model.graph.node):
+        if needed.intersection(node.output):
+            nodes.append(node)
+            needed.update(node.input)
+    graph = onnx.helper.make_graph(
+        nodes[::-1],
+        "Sight",
+        list(model.graph.input),
+        outputs,
+        [v for v in model.graph.initializer if v.name in needed],
+    )
+    result = onnx.helper.make_model(
+        graph, opset_imports=list(model.opset_import), ir_version=model.ir_version
+    )
+    onnx.checker.check_model(result)
+    return result
+
+
+def raw_detector(model):
+    # Cut before the exporter-specific dynamic NMS and its redundant full-size sort.
+    nodes = {out: node for node in model.graph.node for out in node.output}
+    nms = next(n for n in model.graph.node if n.op_type == "NonMaxSuppression")
+    box, score = nodes[nms.input[0]], nodes[nodes[nms.input[1]].input[0]]
+    if box.op_type != "Gather" or score.op_type != "Gather":
+        raise ValueError("Unknown RTMLib export")
+    info = {v.name: v for v in model.graph.value_info}
+    return prune(model, [info[box.input[0]], info[score.input[0]]])
+
+
+def boxes_only(model, size):
+    from onnx import TensorProto as T
+    from onnx import helper as h
+
+    # Pinned YOLOE-26 end-to-end head emits xyxy and sigmoid probabilities.
+    nodes = {v: n for n in model.graph.node for v in n.output}
+    concat = nodes[
+        nodes[next(n for n in model.graph.node if n.op_type == "TopK").input[0]].input[
+            0
+        ]
+    ]
+    if concat.op_type != "Slice":
+        raise ValueError("Expected YOLOE class slice")
+    head = nodes[nodes[concat.input[0]].input[0]]
+    if head.op_type != "Concat" or nodes[head.input[1]].op_type != "Sigmoid":
+        raise ValueError("Unknown YOLOE head")
+    boxes, scores = head.input[:2]
+    count = sum((size // i) ** 2 for i in [8, 16, 32])
+    model.graph.initializer.append(h.make_tensor("one", T.INT64, [1], [1]))
+    model.graph.node.extend(
+        [
+            h.make_node("TopK", [scores, "one"], ["confidence", "idx64"], axis=1),
+            h.make_node("Cast", ["idx64"], ["classes"], to=T.INT32),
+            h.make_node("Identity", [boxes], ["xyxy"]),
+        ]
+    )
+    return prune(
+        model,
+        [
+            h.make_tensor_value_info(name, dtype, [1, n, count])
+            for name, dtype, n in [
+                ("xyxy", T.FLOAT, 4),
+                ("confidence", T.FLOAT, 1),
+                ("classes", T.INT32, 1),
+            ]
+        ],
+    )
+
+
+def export(key, path):
+    import onnx
+
+    if key.startswith("objects"):
+        import torch
+        from ultralytics import YOLOE
+
+        torch.set_num_threads(2)
+        model = YOLOE("yoloe-26s-seg-pf.pt")
+        size = SHAPES[key][0]
+        names = [model.names[i] for i in range(len(model.names))]
+        if len(names) != 4585:
+            raise ValueError("Expected the prompt-free Sight model")
+        (CACHE / "names.json").write_text(json.dumps(names))
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            import shutil
+
+            f = Path(tmp) / "sight.pt"
+            shutil.copyfile("yoloe-26s-seg-pf.pt", f)
+            filename = YOLOE(str(f)).export(
+                format="onnx",
+                imgsz=size,
+                opset=17,
+                simplify=True,
+                device="cpu",
+                nms=False,
+            )
+            result = boxes_only(onnx.load(filename), size)
+    else:
+        from rtmlib import Hand, Wholebody
+        from rtmlib.tools.file import download_checkpoint
+
+        kind, part = key.split("-")
+        cls = Hand if kind == "hands" else Wholebody
+        filename = download_checkpoint(cls.MODE["lightweight"][part])
+        result = onnx.load(filename)
+        if part == "det":
+            result = raw_detector(result)
+    onnx.save(result, str(path))
+
+
+def verify(key):
+    engine = Engine(key)
+    out = engine.run(np.zeros((1, 3, *SHAPES[key]), np.float32))
+    if not all(np.isfinite(v).all() for v in out):
+        raise RuntimeError("Nonfinite output from " + key)
+    print("GPU inference passed:", key, flush=True)
+
+
+def prepare():
+    CACHE.mkdir(parents=True, exist_ok=True)
+    for key in SHAPES:
+        target = engine_path(key)
+        cmd = [sys.executable, __file__]
+        if (
+            target.exists()
+            and (not key.startswith("objects") or (CACHE / "names.json").is_file())
+            and subprocess.run(cmd + ["verify", key], check=False).returncode == 0
+        ):
+            continue
+        print(
+            "Preparing",
+            key,
+            "on this GPU. First build may take several minutes.",
+            flush=True,
+        )
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            path = str(Path(tmp) / "model.onnx")
+            subprocess.run(cmd + ["export", key, path], check=True)
+            subprocess.run(cmd + ["build", key, path], check=True)
+            subprocess.run(cmd + ["verify", key], check=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        prepare()
+    else:
+        {"export": export, "build": build, "verify": verify}[sys.argv[1]](*sys.argv[2:])

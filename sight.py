@@ -13,6 +13,7 @@ from time import monotonic, sleep
 import cv2 as cv
 import numpy as np
 
+import acceleration as gpu
 import vision
 from lip_capture import LipClip
 from overlay import render, tag
@@ -50,11 +51,21 @@ class Worker(threading.Thread):
                 started = monotonic()
                 result = predict(frame)
                 self.finished = monotonic()
+                backend = "TRT" if gpu.use_gpu(self.args) else ""
+
                 cached = getattr(predict, "reused", False)
                 self.latest = (
                     timestamp,
                     result,
-                    "tracked" if cached else f"{(monotonic() - started) * 1000:.0f}ms",
+                    (
+                        backend
+                        + " "
+                        + (
+                            "tracked"
+                            if cached
+                            else f"{(monotonic() - started) * 1000:.0f}ms"
+                        )
+                    ).strip(),
                 )
                 if cached or not result:
                     sleep(0.035)
@@ -264,7 +275,9 @@ if __name__ == "__main__":
     parser.add_argument("--size", default=None, type=int)
     parser.add_argument("--expire", default=1.5, type=float)
     parser.add_argument("--conf", default=0.36, type=float)
-    parser.add_argument("--cpu", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cpu", action="store_true")
+    mode.add_argument("--gpu", action="store_true")
     parser.add_argument("--detail", action="store_true")
     parser.add_argument("--weights", default="yoloe-26s-seg-pf.pt")
     main(parser.parse_args())

@@ -4,6 +4,7 @@ from collections import deque
 
 import numpy as np
 
+import acceleration as gpu
 from tracking import Objects, TrackedPose
 
 
@@ -87,6 +88,13 @@ def pose_adapter(model, limit):
 
 
 def load(kind, args):
+    accelerated = gpu.use_gpu(args)
+    if kind == "objects" and accelerated:
+        if args.weights and args.weights != "yoloe-26s-seg-pf.pt":
+            raise ValueError("GPU plans require the built-in YOLOE weights")
+        if args.size not in (None, 512, 640):
+            raise ValueError("GPU sizes are 512 or 640")
+        return Objects(gpu.object_predictor(args), args)
     if kind == "objects":
         import torch
         from ultralytics import YOLOE
@@ -115,6 +123,12 @@ def load(kind, args):
             ]
 
         return Objects(detect, args)
+    if accelerated:
+        predict = pose_adapter(gpu.pose_models(kind), 3 if kind == "body" else 2)
+        if kind == "body":
+            return predict
+        tracker = Hands()
+        return lambda frame: tracker.update(predict(frame))
     import onnxruntime as ort
     from rtmlib import Hand, Wholebody
 
