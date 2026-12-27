@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from lip_capture import resample
 from test_sight import pose
 from tracking import Objects, TrackedPose, clean
 from vision import fingers, gesture
@@ -68,13 +67,3 @@ class UpdateTests(unittest.TestCase):
         for _ in range(2):
             predict(np.zeros((400, 400, 3), np.uint8))
         self.assertEqual(len(calls), 2)
-
-    def test_silent_clip_guards(self):
-        plain = np.zeros((88, 88), np.uint8)
-        self.assertIsNone(resample([(i / 25, plain) for i in range(75)]))
-        self.assertIsNone(resample([(0, plain)]))
-        moving = [
-            (i / 25, np.roll(np.eye(88, dtype=np.uint8) * 255, i, axis=0))
-            for i in range(75)
-        ]
-        self.assertEqual(resample(moving).shape, (75, 88, 88))

@@ -30,6 +30,8 @@ if hashlib.sha256(file.read_bytes()).hexdigest()!='01605da3f2e0e5325df45d5f5eef8
 if file!=model:file.replace(model)
 print('OpenCV:',cv2.__version__)
 PY
+.venv/bin/python extras.py
+.venv/bin/python -m pip install --only-binary=:all: zxing-cpp || echo 'Barcode scanning unavailable'
 bash gpu.sh
 if command -v ollama >/dev/null && ollama list >/dev/null 2>&1; then
     ollama pull qwen3-vl:2b || echo "Qwen unavailable. Live tracking still works."

@@ -6,12 +6,14 @@ if [[ ! -x .venv/bin/python ]]; then
     exit 1
 fi
 .venv/bin/python -m unittest -q
-if [[ "${1:-}" == "--lips" ]]; then
-    .venv/bin/python lips.py --setup || echo 'Lip setup failed. Live tracking is still available.'
-fi
+.venv/bin/python extras.py
+.venv/bin/python -m pip install --only-binary=:all: zxing-cpp || echo 'Barcode scanning unavailable'
 if [[ "${1:-}" == "--gpu" ]]; then
     SIGHT_FORCE_GPU=1 bash gpu.sh
+    shift
+    if [[ "${1:-}" == "--resume" ]]; then shift; exec bash run.sh "$@"; fi
     exec bash run.sh --gpu
 fi
 bash gpu.sh
+if [[ "${1:-}" == "--resume" ]]; then shift; exec bash run.sh "$@"; fi
 exec bash run.sh

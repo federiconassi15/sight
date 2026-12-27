@@ -87,7 +87,18 @@ def overlap(a, b):
 def clean(boxes):
     result = []
     for box, label, score in sorted(boxes, key=lambda row: -row[2]):
-        if label in {
+        if label.lower() in {
+            "fashion model",
+            "fashion girl",
+            "brunette",
+            "blond",
+            "human",
+            "gesture",
+            "human face",
+            "human body",
+            "photography",
+            "portrait",
+            "product",
             "squeeze",
             "darkness",
             "sew",
@@ -100,7 +111,7 @@ def clean(boxes):
             "close-up",
         }:
             continue
-        if any(overlap(box, b) > 0.82 for b, _, _ in result):
+        if any(overlap(box, b) > 0.72 for b, _, _ in result):
             continue
         result.append((box, label, score))
     return result
@@ -144,6 +155,48 @@ def shift_boxes(before, after, boxes):
     return updated
 
 
+def rescan(frame, focus, predict, base):
+    """Run the same detector on the original pixels around the hand or selected box."""
+    h, w = frame.shape[:2]
+    x, y, r, b = focus
+    width = max(144, max(r - x, b - y) * 1.75)
+    a, t = max(0, int((x + r - width) / 2)), max(0, int((y + b - width) / 2))
+    c, d = min(w, int((x + r + width) / 2)), min(h, int((y + b + width) / 2))
+    if min(c - a, d - t) < 60 or (c - a) * (d - t) > h * w * 0.62:
+        return base
+    found = list(base)
+    for (i, j, k, l), word, conf in clean(predict(frame[t:d, a:c])):
+        if (
+            word.lower()
+            in {
+                "person",
+                "hand",
+                "face",
+                "gadget",
+                "thing",
+                "object",
+                "human hand",
+                "device",
+            }
+            or conf < 0.45
+        ):
+            continue
+        box = (i + a, j + t, k + a, l + t)
+        if (k - i) * (l - j) > 0.91 * (c - a) * (d - t):
+            continue
+        old = max(found, key=lambda row: overlap(row[0], box), default=None)
+        if old is not None and overlap(old[0], box) > 0.48:
+            if (
+                old[1].lower() in {"gadget", "thing", "object", "device", "equipment"}
+                or conf > old[2]
+            ):
+                found.remove(old)
+            else:
+                continue
+        found.append((box, word, conf))
+    return found
+
+
 class Objects:
     def __init__(self, predict, args):
         self.args = args
@@ -152,13 +205,21 @@ class Objects:
         self.reused = False
         self.predict = predict
         self.previous = []
+        self.zoom = 0
 
     def __call__(self, frame):
         small = cv.resize(frame, (160, 96), interpolation=cv.INTER_LINEAR)
         detail = getattr(self.args, "detail", False)
         self.reused = False
+        focus = getattr(self.args, "focus", None)
+        zoom = (
+            focus is not None
+            and monotonic() > self.zoom
+            and not getattr(self.args, "hot", False)
+        )
         if (
-            self.key is not None
+            not zoom
+            and self.key is not None
             and detail == self.detail
             and monotonic() - self.last < 0.38
         ):
@@ -186,7 +247,11 @@ class Objects:
         self.key = small
         self.detail = detail
         out = []
-        for box, label, score in clean(self.predict(frame)):
+        detected = self.predict(frame)
+        if zoom:
+            detected = rescan(frame, focus, self.predict, detected)
+            self.zoom = monotonic() + 0.48
+        for box, label, score in clean(detected):
             old = max(
                 (b for b in self.previous if b[1] == label),
                 key=lambda b: overlap(b[0], box),
