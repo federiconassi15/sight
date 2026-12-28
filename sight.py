@@ -273,6 +273,7 @@ def main(args):
             ui.identity,
             ui.mask,
             ui.update,
+            ui.range,
         ):
             if job.busy:
                 job.thread.join(timeout=2)

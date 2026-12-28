@@ -8,6 +8,8 @@ import acceleration as gpu
 import digits
 from tracking import Objects, SteadyBody, TrackedPose
 
+SURE_FINGER = 0.2  # Distance from 0.5 at which the trained finger score decides.
+
 
 def distance(a, b):
     return float(np.linalg.norm(a - b))
@@ -161,6 +163,7 @@ class HandFrames(list):
     def __init__(self):
         super().__init__()
         self.world = {}
+        self.rays = {}
         self.ids = []
         self.confidence = []
         self.counts = []
@@ -217,7 +220,7 @@ class HandPipeline:
 
     def __call__(self, frame):
         from extras import PALM, ROOT, World
-        from palms import Palms, palm_span
+        from palms import Palms, same_hand
 
         fresh = []
         if (
@@ -245,10 +248,7 @@ class HandPipeline:
             poses = [
                 (p, s)
                 for p, s in poses
-                if not any(
-                    distance(p[0], a[0]) < 0.65 * max(palm_span(p), palm_span(a))
-                    for a, *_ in fresh
-                )
+                if not any(same_hand(p, a, 0.65) for a, *_ in fresh)
             ][: 2 - len(fresh)]
         else:
             self.predict.gray = None
@@ -261,25 +261,29 @@ class HandPipeline:
         for index, (p, s) in enumerate(poses):
             xyz = None
             label = (0, 0.0)
+            extra = None
             if not self.pause.active and np.mean(s) > 0.32:
                 try:
                     if self.model is None:
                         self.model = World(self.accelerated)
                     xyz = self.model(frame, p)
                     label = self.model.label
+                    extra = (
+                        getattr(self.model, "extra", None) if xyz is not None else None
+                    )
                     if xyz is not None and self.model.confidence > 0.85:
                         poses[index] = digits.reconcile(
                             p, s, self.model.refined, self.model.confidence
                         )
                 except Exception as exc:  # noqa: BLE001 - keep basic tracking if optional model fails
                     self.pause.fail("3D hand model", exc)
-            refinements.append((xyz, label))
+            refinements.append((xyz, label, extra))
         if self.palms is not None:
             self.palms.last.extend(p for p, s in poses if min(s[0], s[9]) > 0.35)
-        for p, s, q, label in fresh:
+        for p, s, q, label, *extra in fresh:
             poses.append((p, s))
             measured.append(s)
-            refinements.append((q, label))
+            refinements.append((q, label, *extra))
         return self.tracker.update(poses, refinements, measured)
 
 
@@ -336,7 +340,8 @@ class Hands:
             supported = np.zeros(5, bool)
             count = None
             if refinements:
-                xyz, label = refinements[i]
+                xyz, label, *extra = refinements[i]
+                ray, straight = (extra[0] if extra else None) or (None, None)
                 if xyz is not None and np.isfinite(xyz).all():
                     from palms import behind, palm_span
 
@@ -359,6 +364,8 @@ class Hands:
                             bits = None
                     if valid[1] and np.linalg.norm(xyz[8] - xyz[5]) > 1e-5:
                         result.world[len(result)] = xyz
+                        if ray is not None:
+                            result.rays[len(result)] = track.steady_ray(ray, now)
                     count = int((prob > 0.5).sum()) if valid.all() else None
                     confidence *= np.where(valid, 0.55 + 0.45 * abs(2 * prob - 1), 0.2)
                     if bits is not None:
@@ -382,6 +389,10 @@ class Hands:
                                 and prob[j] < 0.2
                             ):
                                 vote[j] = False
+                        if straight is not None:
+                            for j in range(4):
+                                if abs(straight[j] - 0.5) > SURE_FINGER:
+                                    vote[j + 1] = bool(straight[j] > 0.5)
                         bits = tuple(vote)
             if bits is not None and history and history[-1] is not None:
                 bits = tuple(

@@ -20,7 +20,7 @@ GRID = np.array(
 )
 CHECKS = np.array([[0.32, 0.68], [0.69, 0.31], [0.46, 0.39]])
 TARGETS = np.vstack((GRID, CHECKS))
-DEFAULT = Path.home() / ".local" / "share" / "sight" / "point-v5.npz"
+DEFAULT = Path.home() / ".local" / "share" / "sight" / "point-v6.npz"
 
 
 def features(p, d, size):

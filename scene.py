@@ -47,6 +47,7 @@ class Item:
     mask: object = None
     scanned: float = -100
     velocity: object = None
+    depth: object = None
 
     def predicted(self, stamp):
         """Box moved along its recent path, never by more than half its size."""

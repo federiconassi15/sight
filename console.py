@@ -8,6 +8,7 @@ import cv2 as cv
 import numpy as np
 
 import acceleration as gpu
+import depth
 import digits
 import geometry
 import people
@@ -45,7 +46,7 @@ class Console:
             pt.HOME / f"lens-{key}.npz"
         )
         self.screen, self.eye = geometry.settings(pt.HOME)
-        self.profiles = [Aim(pt.HOME / f"point-v5-{key}-{i}.npz") for i in (0, 1)]
+        self.profiles = [Aim(pt.HOME / f"point-v6-{key}-{i}.npz") for i in (0, 1)]
         self.set_prior()
         self.side = 1
         self.aim = self.profiles[self.side]
@@ -74,6 +75,9 @@ class Console:
         self.open_samples = deque(maxlen=15)
         self.identity = Job()
         self.mask = Job()
+        self.range = Job()
+        self.depth = depth.Depth()
+        self.on_screen = False
         self.update = Job()
         self.faces = people.Faces(self.accelerated)
         self.motion = Motion()
@@ -268,7 +272,7 @@ class Console:
             self.message = (
                 "Screen aiming"
                 if self.aim_only
-                else "Sideways ray only   V returns to screen"
+                else "Room pointing only   V returns to screen"
             )
         if key == ord("b"):
             self.limit = {3: 0, 0: 8, 8: 3}[self.limit]
@@ -494,21 +498,35 @@ class Console:
             ):
                 self.aim.reset()
             self.last_wrist, self.last_ray = p[0], stamp
-            d = pt.ray(xyz) if xyz is not None else np.array([0.0, 0.0, -1.0])
+            d = getattr(hands, "rays", {}).get(idx)
+            if d is None:
+                d = pt.ray(xyz) if xyz is not None else np.array([0.0, 0.0, -1.0])
             approximate = not self.direct and not self.aim.compatible(size)
-            lateral = approximate and d[2] > -0.28 and np.linalg.norm(d[:2]) > 0.42
-            if (self.aim_only and not lateral) or calibrating:
+            metric = (
+                geometry.metric_ray(p, xyz, d, size, self.lens.params)
+                if xyz is not None
+                else None
+            )
+            at_screen = self.direct or calibrating or xyz is None
+            if not at_screen and self.aim_only:
+                plane = (
+                    self.aim.prior
+                    if approximate or self.aim.screen is None
+                    else self.aim.screen
+                )
+                at_screen = depth.on_screen(
+                    metric[1] if metric else d,
+                    geometry.cast(plane, *metric)[0] if metric else np.full(2, 0.5),
+                    self.on_screen,
+                )
+            self.on_screen = at_screen
+            if at_screen:
                 physical = (
                     geometry.screen_ray(p, d, size, self.screen, self.lens.params)
                     if self.screen is not None
                     else None
                 )
                 self.aim.direct = self.direct
-                metric = (
-                    geometry.metric_ray(p, xyz, d, size, self.lens.params)
-                    if xyz is not None
-                    else None
-                )
                 pos = self.aim.project(
                     p, d, size, stamp, signals, confidence, physical, metric
                 )
@@ -520,24 +538,17 @@ class Console:
                     elif self.direct:
                         self.caption = "J returns to 3D pointing"
             else:
-                ahead = [
-                    o
-                    for o in objects
-                    if not any(pt.contains(o.box, p[k]) for k in (0, 5, 8, 9, 17))
-                ]
-                focus, pos = pt.side_hit(ahead, p[8], d)
-                if pos is None and np.linalg.norm(d[:2]) > 0.1:
-                    pos = p[8] + pt.unit(d[:2]) * max(100, 2.4 * distance(p[0], p[9]))
-                    self.caption = "Side ray   No object hit"
+                focus, pos = self.reach(objects, p, d, metric, size)
             if not calibrating and not self.direct:
                 if pos is not None:
-                    if np.any(pos < 0) or np.any(pos >= size):
+                    if at_screen and (np.any(pos < 0) or np.any(pos >= size)):
                         self.caption = "Outside view   P calibrates screen aim"
                     pt.beam(im, p[8], pos)
                 pt.arrow(im, p[8], d, pos)
             if (
                 pos is not None
                 and not calibrating
+                and (at_screen or focus is not None)
                 and np.all(pos >= 0)
                 and np.all(pos < size)
             ):
@@ -548,7 +559,7 @@ class Console:
                     im,
                     np.clip(pos, [0, 0], size - 1),
                     focus,
-                    self.aim.uncertainty if self.aim_only else None,
+                    self.aim.uncertainty if at_screen else None,
                 )
         elif calibrating or now - self.last_ray > 0.16:
             self.aim.reset()
@@ -587,6 +598,45 @@ class Console:
             # Look for a held object now and then, more often while pointing.
             p = hands[0][0]
             self.args.focus = tuple(np.int32(np.r_[p.min(0), p.max(0)]))
+
+    def reach(self, objects, p, d, metric, size):
+        """Follow the finger into the room using real distances."""
+        self.aim.reset()
+        ahead = [
+            o
+            for o in objects
+            if not any(pt.contains(o.box, p[k]) for k in (0, 5, 8, 9, 17))
+        ]
+        focus = pos = None
+        if metric is not None:
+            tip, ray = metric
+            focus, pos = depth.hit(
+                ahead, tip, ray, size, self.lens.params, previous=self.focus
+            )
+        if focus is not None:
+            self.caption = f"{focus.name}   {focus.depth:.1f} m away"
+        elif not self.depth.available:
+            self.caption = "Run UPDATE to add room depth"
+        elif any(o.depth is None for o in ahead):
+            self.caption = "Measuring distances"
+        else:
+            self.caption = "Nothing along the finger"
+        if pos is None and np.linalg.norm(d[:2]) > 0.25:
+            pos = p[8] + pt.unit(d[:2]) * max(100, 2.4 * distance(p[0], p[9]))
+        return focus, pos
+
+    def survey(self, frame, hands):
+        """Refresh object distances often while pointing and rarely otherwise."""
+        result = self.range.result
+        if result:
+            self.range.result = None
+            when, depths = result
+            recent = [o for o in self.scene.visible if when - o.seen < 0.5]
+            depth.measure(depths, recent, np.array(frame.shape[1::-1]))
+        if hands and self.flags[2] and self.flags[3] and self.depth.available:
+            fresh = any(o.depth is None for o in self.scene.visible)
+            wait = 0.6 if self.aiming and not self.on_screen or fresh else 2.5
+            self.range.start(wait * (2 if self.hot else 1), self.depth, frame)
 
     def analyze(self, im, frame, now):
         result = self.mask.result
@@ -686,6 +736,7 @@ class Console:
         if self.flags[5]:
             self.motion.update(frame, now)
             self.motion.draw(im)
+        self.survey(frame, hands)
         self.point(im, hands, world, now)
         self.analyze(im, frame, now)
         boxes(
@@ -717,6 +768,7 @@ class Console:
                 self.identity,
                 self.mask,
                 self.update,
+                self.range,
             ]
         ):
             if job.error and (job is not self.identity or self.flags[4]):

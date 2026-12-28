@@ -5,8 +5,9 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+from hand3d import chord as ray  # noqa: F401 - shared with the 3D correction
 from overlay import GOLD, INK, MINT, tag
-from vision import angle, distance
+from vision import angle
 
 HOME = Path.home() / ".local" / "share" / "sight"
 IGNORE = {
@@ -47,16 +48,6 @@ IGNORE = {
 
 def unit(v):
     return v / max(1e-8, np.linalg.norm(v))
-
-
-def ray(xyz):
-    # Long chords are less sensitive to an inaccurate distal joint. Reject
-    # directions which disagree with both proximal and full-finger evidence.
-    chords = xyz[[7, 8, 8, 6]] - xyz[[5, 5, 6, 5]]
-    lengths = np.linalg.norm(chords, axis=1)
-    directions = chords / np.maximum(lengths[:, None], 1e-8)
-    agreement = np.maximum(0, directions @ directions.T).sum(1)
-    return unit((agreement**2 * lengths) @ directions)
 
 
 def extended(xyz):
@@ -114,27 +105,6 @@ def target(objects, pt, previous=None):
         ),
         default=None,
     )
-
-
-def side_hit(objects, tip, d):
-    # For sideways gestures use the middle of the visible ray chord.
-    hits = []
-    for o in objects:
-        if o.label.lower() in IGNORE or contains(o.box, tip):
-            continue
-        x, y, r, b = o.box
-        ok, a, z = cv.clipLine(
-            (x, y, r - x, b - y),
-            tuple(tip.astype(int)),
-            tuple((tip + unit(d[:2]) * 4096).astype(int)),
-        )
-        if ok:
-            for t in (0.5, 0.3, 0.7, 0.1, 0.9):
-                pt = np.array(a) * (1 - t) + np.array(z) * t
-                if o.on_surface(pt):
-                    hits.append((distance(tip, a) / max(0.2, o.score), o, pt))
-                    break
-    return min(hits, key=lambda h: h[0])[1:] if hits else (None, None)
 
 
 def ring(im, pt, obj=None, uncertainty=None):

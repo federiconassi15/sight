@@ -112,13 +112,6 @@ class LiveTests(unittest.TestCase):
         self.assertFalse(self.frame[250, 260].any())
         self.assertIsNone(pt.target([self.box], [300, 250]))
 
-    def test_side(self):
-        obj, pos = pt.side_hit(
-            [self.box], np.array([0, 250]), np.array([1.0, 0.0, 0.0])
-        )
-        self.assertIs(obj, self.box)
-        self.assertEqual(pt.region(obj.box, pos), "middle")
-
     def test_calibration(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "calibration.npy"

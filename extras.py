@@ -27,6 +27,10 @@ MODELS = {
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-seg.pt",
         "3da1d83e31caec96f9300eb4064f4f62882c133c7c264d63dfe61a7c197837a4",
     ),
+    "yolo26s-depth.pt": (
+        "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-depth.pt",
+        "0ab8fa24504a5efa8dd8dd46870c25146ebd22508c64f5e29656e17c59bc24dd",
+    ),
     "gesture.task": (
         "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
         "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482",
@@ -59,6 +63,32 @@ def setup():
                 tmp.replace(path)
         except (OSError, ValueError) as exc:
             print(name, exc, "Retry with .venv/bin/python extras.py")
+
+
+def export(pt, side):
+    import os
+    import subprocess
+    import sys
+
+    if (
+        not pt.is_file()
+        or pt.with_suffix(".onnx").exists()
+        or hashlib.sha256(pt.read_bytes()).hexdigest() != MODELS[pt.name][1]
+    ):
+        return
+    with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+        temp = Path(folder) / pt.name
+        temp.write_bytes(pt.read_bytes())
+        cmd = "from ultralytics import YOLO;import sys;YOLO(sys.argv[1]).export(format='onnx',imgsz=int(sys.argv[2]),simplify=False,opset=17,device='cpu')"
+        done = subprocess.run(
+            [sys.executable, "-c", cmd, str(temp), str(side)],
+            env={**os.environ, "ULTRALYTICS_AUTOINSTALL": "false"},
+            check=False,
+        )
+        if done.returncode == 0:
+            temp.with_suffix(".onnx").replace(pt.with_suffix(".onnx"))
+        else:
+            print(f"Could not prepare {pt.name}. Continuing without it.")
 
 
 def session(name, threads=1):
@@ -164,6 +194,15 @@ class World:
         except (RuntimeError, ImportError, ValueError, OSError) as exc:
             print("Gesture classifier unavailable", exc)
         self.label = (0, 0.0)
+        # Corrected index direction and four finger scores, when available.
+        self.extra = None
+        self.refine = None
+        try:
+            from hand3d import Hand3D
+
+            self.refine = Hand3D()
+        except (OSError, ValueError, KeyError) as exc:
+            print("3D correction unavailable", exc)
         self.backup = None
         self.retry_after = 0
 
@@ -176,11 +215,15 @@ class World:
             return None
         rotation = np.array([[-y, x], [-x, -y]]) / radius
         local = p @ rotation.T
-        scale = 224 / max(32, 1.52 * np.ptp(local, axis=0).max())
         center = (local.max(0) + local.min(0)) / 2
         if initial:
             center[1] -= 0.4 * np.ptp(local[:, 1])
             scale = 224 / max(32, 3 * np.ptp(local, axis=0).max())
+        else:
+            # Curled fingers hardly widen the joints, so a fist also needs room by
+            # palm size. In a tighter crop the model loses it every few frames.
+            palm = max(radius, np.hypot(*(p[5] - p[17])), np.hypot(*(p[17] - p[0])))
+            scale = 224 / max(32, 1.6 * np.ptp(local, axis=0).max(), 2.2 * palm)
         matrix = np.column_stack((rotation * scale, 112 - center * scale))
         if scale < 0.7:
             crop = cv.resize(
@@ -212,6 +255,7 @@ class World:
             if self.engine
             else self.net.run(None, {"input_1": tensor})
         )
+        swapped = False
         # Run the alternate landmarker only on weak crops, with a bounded retry rate.
         from time import monotonic
 
@@ -228,6 +272,7 @@ class World:
                 alternative = self.backup(x)
                 if alternative[1].item() > 0.80:
                     raw, conf, side, world = alternative
+                    swapped = True
             except (ValueError, RuntimeError, ImportError, KeyError, OSError) as exc:
                 self.retry_after = float("inf")
                 print("Alternate landmark model unavailable", exc)
@@ -243,6 +288,11 @@ class World:
             return None
         self.refined = predicted @ rotation
         self.confidence = float(conf.item())
+        self.extra = None
+        if self.refine is not None and not swapped:
+            ray, straight = self.refine(raw, conf.item(), side.item(), world)
+            ray[:2] = ray[:2] @ rotation
+            self.extra = ray, straight
         xyz = world.reshape(-1, 3).copy()
         xyz[:, :2] = xyz[:, :2] @ rotation
         if self.gesture:
@@ -294,28 +344,5 @@ class Face:
 
 if __name__ == "__main__":
     setup()
-    pt = ROOT / "yolo26s-seg.pt"
-    if (
-        pt.is_file()
-        and not pt.with_suffix(".onnx").exists()
-        and hashlib.sha256(pt.read_bytes()).hexdigest() == MODELS[pt.name][1]
-    ):
-        import os
-        import subprocess
-        import sys
-
-        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
-            temp = Path(folder) / pt.name
-            temp.write_bytes(pt.read_bytes())
-            cmd = "from ultralytics import YOLO;import sys;YOLO(sys.argv[1]).export(format='onnx',imgsz=640,simplify=False,opset=17,device='cpu')"
-            if (
-                subprocess.run(
-                    [sys.executable, "-c", cmd, str(temp)],
-                    env={**os.environ, "ULTRALYTICS_AUTOINSTALL": "false"},
-                    check=False,
-                ).returncode
-                == 0
-            ):
-                temp.with_suffix(".onnx").replace(pt.with_suffix(".onnx"))
-            else:
-                print("Second detector unavailable. Keeping YOLOE.")
+    for name, side in (("yolo26s-seg.pt", 640), ("yolo26s-depth.pt", 384)):
+        export(ROOT / name, side)

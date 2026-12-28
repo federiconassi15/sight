@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from OneEuroFilter import OneEuroFilter
 
 WEIGHTS = [
     np.asarray(a)
@@ -123,6 +122,7 @@ class Track:
     last_valid: object = None
 
     filters: dict = field(default_factory=dict)
+    ray: object = None
 
     def smooth(self, points, valid, now):
         """Keep 2D and wrist-relative 3D filters local to this hand."""
@@ -135,27 +135,63 @@ class Track:
         if not valid[[0, 5, 9, 17]].all() or not np.isfinite(points).all():
             self.filters.pop(dim, None)
             return points
-        previous, bank = self.filters.get(dim, (-1, {}))
-        if not 0 < now - previous <= 0.16:
-            bank = {}
+        previous, bank = self.filters.get(dim, (-1, None))
+        dt = now - previous
+        if bank is None or not 0 < dt <= 0.16:
+            bank = {
+                "on": np.zeros(22, bool),
+                "x": np.zeros((22, dim)),
+                "raw": np.zeros((22, dim)),
+                "v": np.zeros((22, dim)),
+                "scale": scale,
+            }
+            dt = 1 / 45
         self.filters[dim] = (now, bank)
-        out = points.astype(float, copy=True)
-        for k, point in enumerate(points):
-            if not valid[k]:
-                bank.pop(k, None)
-                continue
-            if k not in bank:
-                bank[k] = [
-                    OneEuroFilter(45.0, mincutoff=2.2, beta=5.0, dcutoff=2.0)
-                    for _ in point
-                ]
-            # Filter the wrist in fixed units and other joints in palm lengths.
-            unit = scale if k else (100.0 if dim == 2 else 0.1)
-            raw = (point - points[0] if k else point) / unit
-            out[k] = [f(float(x), now) * unit for f, x in zip(bank[k], raw)]
-            if k:
-                out[k] += out[0]
-        return out
+        # The palm average is steadier than the wrist, which every joint would copy.
+        # It moves in fixed units and the joints around it in palm lengths.
+        anchor = valid & np.isin(np.arange(21), PALM)
+        root = points[anchor].mean(0)
+        if not np.array_equal(anchor, bank.get("anchor", anchor)):
+            bank["on"][:] = False
+        bank["anchor"] = anchor
+        bank["scale"] += 0.25 * (scale - bank["scale"])
+        reach = bank["scale"]
+        middle = root / (100.0 if dim == 2 else 0.1)
+        raw = np.vstack([(points - root) / reach, middle])
+        # Joints of a folded finger hide behind each other and are partly guessed.
+        # They cannot travel far, so steady them more until the finger opens.
+        folded = np.zeros(22, bool)
+        for k in range(5, 21, 4):
+            folded[k + 1 : k + 4] = np.linalg.norm(raw[k + 3] - raw[k]) < 0.55
+        folded[2:5] = folded[5:21].sum() >= 9 and np.linalg.norm(raw[4] - raw[5]) < 0.6
+        low = np.where(folded, 0.9, 2.2)[:, None]
+        gain = np.where(folded, 1.6, 5.0)[:, None]
+        rate = 1 / (1 + 1 / (2 * np.pi * 2.0 * dt))
+        bank["v"] += rate * ((raw - bank["raw"]) / dt - bank["v"])
+        alpha = 1 / (1 + 1 / (2 * np.pi * (low + gain * abs(bank["v"])) * dt))
+        known = np.r_[valid, True]
+        fresh = known & ~bank["on"]
+        bank["v"][fresh] = 0
+        alpha[fresh] = 1
+        bank["x"] += alpha * (raw - bank["x"])
+        bank["raw"], bank["on"] = raw, known
+        steady = bank["x"][:21] * reach + bank["x"][21] * (100.0 if dim == 2 else 0.1)
+        return np.where(valid[:, None], steady, points)
+
+    def steady_ray(self, ray, now):
+        """One Euro filter on the pointing direction. Fast turns pass unfiltered."""
+        last, value, speed = self.ray or (-1, None, 0.0)
+        dt = now - last
+        if value is None or not 0 < dt <= 0.16:
+            self.ray = now, ray, 0.0
+            return ray
+        turn = float(np.linalg.norm(ray - value)) / dt
+        speed += (turn - speed) / (1 + 1 / (2 * np.pi * 2.0 * dt))
+        alpha = 1 / (1 + 1 / (2 * np.pi * (1.5 + 3.0 * speed) * dt))
+        value = value + alpha * (ray - value)
+        value = value / max(1e-8, np.linalg.norm(value))
+        self.ray = now, value, speed
+        return value
 
     def update(self, p, s, now, measured=None):
         dt = now - self.stamp

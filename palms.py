@@ -17,6 +17,15 @@ def palm_span(p):
     )
 
 
+def same_hand(p, q, limit=0.42):
+    """Two estimates of one hand share a wrist or have most joints together."""
+    span = max(palm_span(p), palm_span(q))
+    return (
+        np.linalg.norm(p[0] - q[0]) < limit * span
+        or np.median(np.linalg.norm(p - q, axis=1)) < 0.5 * span
+    )
+
+
 def anchors():
     grids = []
     for n, count in ((24, 2), (12, 6)):
@@ -76,21 +85,27 @@ class Palms:
                 xyz = world(frame, seed, initial)
                 if xyz is not None and initial and world.confidence < 0.9:
                     # A second crop centered on the new joints settles weak starts.
-                    first = xyz, world.refined, world.confidence, world.label
+                    keep = ("refined", "confidence", "label", "extra")
+                    first = xyz, [getattr(world, k, None) for k in keep]
                     xyz = world(frame, world.refined)
-                    if xyz is None or world.confidence < first[2]:
-                        xyz, world.refined, world.confidence, world.label = first
-                if xyz is None or world.confidence < 0.74:
+                    if xyz is None or world.confidence < first[1][1]:
+                        xyz = first[0]
+                        for k, value in zip(keep, first[1]):
+                            setattr(world, k, value)
+                # Starting needs more evidence than keeping a hand. Dropping and
+                # finding it again makes every joint jump.
+                if xyz is None or world.confidence < (0.74 if initial else 0.55):
                     continue
                 p = world.refined
                 span = palm_span(p)
                 if span < 10 or np.max(np.linalg.norm(p - p[0], axis=1)) > 5.5 * span:
                     continue
-                if any(
-                    np.linalg.norm(p[0] - old[0]) < span * 0.42 for old, *_ in results
-                ):
+                if any(same_hand(p, old) for old, *_ in results):
                     continue
-                results.append((p, np.full(21, world.confidence), xyz, world.label))
+                extra = getattr(world, "extra", None)
+                results.append(
+                    (p, np.full(21, world.confidence), xyz, world.label, extra)
+                )
                 if len(results) == 2:
                     break
 
