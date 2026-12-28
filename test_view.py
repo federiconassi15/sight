@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
@@ -12,6 +13,7 @@ import vision
 from console import Console
 from display import Glide, Steady, side_width
 from scene import Item
+from test_sight import pose
 
 SIZE = np.array([1280, 720])
 
@@ -108,6 +110,59 @@ class ViewTests(unittest.TestCase):
             im[:] = 0
             ui.view.pointer(im, ui.pointer, None, k * 0.04)
         self.assertEqual(im[185:195, 600:].max(), 0)
+
+    def lines(self, ui, status="", now=1.0, data=None):
+        """Small text under the switches for one frame."""
+        told = {}
+        ui.view.panel = lambda out, flags, state: told.update(state)
+        ui.view.key = None
+        ui.draw(np.zeros((480, 640, 3), np.uint8), data or {}, status, 24, now, now)
+        return list(told["lines"])
+
+    def test_setup_instructions_are_readable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ui = Console(SimpleNamespace())
+            with patch("console.pt.HOME", Path(folder)):
+                ui.key(ord("l"))
+            self.assertIn("L cancels", self.lines(ui))
+
+    def test_calibration_keeps_showing_hands_and_speed(self):
+        ui = Console(SimpleNamespace())
+        ui.key(ord("p"))
+        p, s = pose(3)
+        hands = [(p + 200, s, (False, True, True, True, False))]
+        told = {}
+        ui.view.panel = lambda out, flags, state: told.update(state)
+        frame = np.zeros((480, 640, 3), np.uint8)
+        ui.draw(frame, {"hands": hands}, "", 24, 1.0, 1.0)
+        self.assertEqual(told["hands"]["Right"][0], 3)
+        self.assertEqual(told["fps"], 24)
+
+    def test_error_details_stay_still(self):
+        """Only what is broken is named, not timings that change with every frame."""
+        ui = Console(SimpleNamespace())
+        told = [
+            self.lines(ui, f"Camera 24 fps   1 hands {k}ms   2 body ERROR - see it", k)
+            for k in range(3)
+        ]
+        self.assertEqual(told, [["2 body ERROR - see it"]] * 3)
+
+    def test_timings_can_be_read(self):
+        ui = Console(SimpleNamespace())
+        ui.stats = True
+        told = [self.lines(ui, f"{k} ms", 1 + 0.04 * k)[0] for k in range(50)]
+        self.assertLess(len(set(told)), 6)
+        ui.stats = False
+        self.assertEqual(self.lines(ui, "9 ms", 4), [])
+        ui.stats = True
+        self.assertEqual(self.lines(ui, "8 ms", 4.1), ["8 ms"])
+
+    def test_repeated_message_is_shown_again(self):
+        ui = Console(SimpleNamespace())
+        for now in (1, 9):
+            ui.message = "No target"
+            self.assertEqual(self.lines(ui, now=now), ["No target"])
+            self.assertEqual(self.lines(ui, now=now + 5), [])
 
     def test_layout_never_shifts(self):
         ui = Console(SimpleNamespace())

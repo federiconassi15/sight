@@ -46,6 +46,7 @@ class Console:
         self.caption = ""
         self.note = ""
         self.changed = 0
+        self.details = None
         camera = str(getattr(args, "camera", "auto"))
         key = sha256(camera.encode()).hexdigest()[:16]
         self.camera_key = key
@@ -852,14 +853,15 @@ class Console:
             view = frame.copy()
             tag(view, 10, 140, tip)
             tag(view, 10, 170, self.input_text + "_", INK, MINT)
-            return self.show(view, ["Typing", "Enter saves, Esc cancels"], now)
+            lines = ["Typing", "Enter saves, Esc cancels"]
+            return self.show(view, lines, now, fps=fps)
         self.arm_poses = (
             data.get("body", [])
             if abs(data.get("body_stamp", now) - data.get("hand_stamp", now)) < 0.125
             else []
         )
         if self.lens.active:
-            return self.show(frame.copy(), [self.message], now)
+            return self.show(frame.copy(), self.message.split("   "), now, fps=fps)
         self.caption = ""
         data = dict(data)
         world = getattr(data.get("hands"), "world", {})
@@ -897,7 +899,9 @@ class Console:
                 and now - self.changed < 1.6
             ):
                 info = self.message
-            return self.show(im, info.split("   "), now)
+            self.caption = self.caption or "Aim at the marker"
+            hands, body = data.get("hands", []), data.get("body")
+            return self.show(im, info.split("   "), now, hands, body, fps)
 
         items = self.scene.update(data.get("objects", []), stamp)
         when, instances = getattr(self.args, "instances", (0, []))
@@ -926,16 +930,24 @@ class Console:
         if self.note != self.message:
             self.changed = now
             self.note = self.message
-        lines = []
-        if self.message and now - self.changed < 4:
-            lines += self.message.split("   ")
+        if now - self.changed >= 4:
+            # The same words can be said again later.
+            self.message = self.note = ""
+        lines = self.message.split("   ") if self.message else []
         for job in (self.identity, self.mask, self.update, self.range):
             if job.error and (job is not self.identity or self.flags[4]):
                 lines.append(job.error)
-        loud = bool(lines) or "ERROR" in status
-        if self.stats or "ERROR" in status:
+        details = status.split("   ")
+        broken = [line for line in details if "ERROR" in line]
+        loud = bool(lines or broken)
+        if not self.stats:
             # Technical details only on request or when something is broken.
-            lines += status.split("   ")
+            self.details = None
+            lines += broken
+        else:
+            if self.details is None or now - self.details[0] >= 0.5:
+                self.details = now, details
+            lines += self.details[1]
         return self.show(im, lines, now, hands, data.get("body"), fps, loud)
 
     def show(self, im, lines, now, hands=(), body=None, fps=None, loud=True):
