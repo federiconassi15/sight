@@ -1,13 +1,15 @@
 import unittest
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
 
+from console import Console
 from overlay import render
 from sight import Worker, main, show
-from vision import Hands, fingers, pose_adapter, total
+from vision import HandFrames, Hands, fingers, pose_adapter, total
 
 
 def pose(n):
@@ -86,6 +88,68 @@ class Tests(unittest.TestCase):
         )
         self.assertTrue(out.any())
         self.assertFalse(frame.any())
+
+
+class LoopTests(unittest.TestCase):
+    """The main loop with stand-ins for camera, networks and window."""
+
+    def play(self, keys, seconds=1.0):
+        """Press keys one after another and return every (data, picture)."""
+        drawn = []
+        keys = iter(keys)
+        p, s = np.zeros((133, 2)), np.ones(133)
+        p[[5, 7, 9]] = [[300, 200], [340, 250], [400, 230]]
+        p[[6, 8, 10]] = [[200, 200], [160, 250], [150, 330]]
+        found = {"hands": HandFrames(), "body": [(p, s)], "objects": []}
+
+        class Film:
+            rate, lens, stop = 30, None, SimpleNamespace(set=lambda: None)
+            latest = property(
+                lambda _: (monotonic(), np.zeros((480, 640, 3), np.uint8))
+            )
+
+            def __init__(self, *_):
+                pass
+
+            start = join = lambda self, **_: None
+
+        class Watched(Console):
+            def draw(self, frame, data, *rest):
+                picture = super().draw(frame, data, *rest)
+                drawn.append((dict(data), picture))
+                return picture
+
+        start = monotonic()
+
+        def wait(_):
+            sleep(0.002)
+            if monotonic() - start > seconds:
+                return ord("q")
+            return ord(next(keys, "\xff")) if len(drawn) > 3 else 255
+
+        window = {k: lambda *_: None for k in ("namedWindow", "resizeWindow")}
+        window |= {k: lambda *_: None for k in ("setMouseCallback", "imshow")}
+        window |= {"destroyAllWindows": lambda: None, "waitKey": wait}
+        window |= {"getWindowProperty": lambda *_: 1}
+        window |= {"getWindowImageRect": lambda *_: (0, 0, 1120, 504)}
+        args = SimpleNamespace(
+            check=None, cpu=True, gpu=False, camera="none", fps=60, expire=1.5
+        )
+        args.detail = False
+        with (
+            patch.multiple("sight.cv", **window),
+            patch("sight.Camera", Film),
+            patch("sight.Console", Watched),
+            patch("sight.vision.load", lambda kind, _: lambda frame: found[kind]),
+        ):
+            main(args)
+        return drawn
+
+    def test_sides_are_known_while_the_skeleton_is_hidden(self):
+        drawn = self.play("2")
+        data, picture = drawn[-1]
+        self.assertIn("body", data)
+        self.assertFalse(picture[:, :640].any())
 
 
 def control(ui, key):

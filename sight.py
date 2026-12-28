@@ -199,9 +199,7 @@ def main(args):
                         ):
                             w.submit((stamp, frame))
                             ts, items, state = w.latest
-                            if not ui.flags[i]:
-                                state = "off"
-                            elif ts and (
+                            fresh = ts and (
                                 now - ts
                                 < (
                                     min(0.16, args.expire)
@@ -213,7 +211,13 @@ def main(args):
                                     and now - w.finished < args.expire
                                     and now - ts < (0.35 if args.moving else 0.8)
                                 )
-                            ):
+                            )
+                            if not ui.flags[i]:
+                                state = "off"
+                            elif ts and not fresh:
+                                state = "lag"
+                            # A hidden body still tells left from right.
+                            if fresh and (ui.flags[i] or w.kind == "body"):
                                 data[w.kind] = items
                                 if w.kind == "body":
                                     data["body_stamp"] = ts
@@ -221,8 +225,6 @@ def main(args):
                                     data["hand_stamp"] = ts
                                 if i == 2:
                                     object_stamp = ts
-                            elif ts:
-                                state = "lag"
                         else:
                             state = "off"
                         if ui.stats and ui.flags[i] and w.rate and ts:
