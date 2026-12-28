@@ -1,36 +1,22 @@
 """One set of controls shared by mouse, keyboard and help."""
 
 import cv2 as cv
-import numpy as np
 
 import pointing as pt
 from overlay import CYAN, GOLD, INK, MINT, WHITE, tag
 from tracking import overlap
 
-LABELS = [
-    "Hands",
-    "Body",
-    "Objects",
-    "Point",
-    "Expression",
-    "Face ID",
-    "Product",
-    "Depth",
-    "Tools",
-]
+LABELS = ["Hands", "Body", "Targets", "Point", "Face ID", "Motion"]
 HELP = [
     "1 Hands     Finger counts and joints",
     "2 Body      Body skeletons",
-    "3 Objects   B cycles 3 boxes / focus only / 8 boxes",
+    "3 Targets   B cycles 3 boxes / focus only / 8 boxes",
     "4 Point     P calibrate, Space sample, V side aim",
-    "5 Expression   Visible face movements",
-    "6 Face ID   E enroll one face, X twice erases all",
-    "7 Product   Click an item or hold it steady",
-    "8 Depth     Z desk corners, R set distance reference",
-    "9 Tools     T cycles confidence / body / inventory",
+    "5 Face ID   E enroll one face, X twice erases all",
+    "6 Motion    Track moving regions with short trails",
     "0 check pointing error   W save open hand",
-    "Right click locks a target   C clears   I inspect",
-    "O text   D detail   F full   Tab more   Q quit",
+    "Right click locks a target   C clears",
+    "D detail   F full   Tab more   Q quit",
 ]
 MORE = [
     "Point at screen   P calibrates   J fingertip mode",
@@ -39,8 +25,6 @@ MORE = [
     "[ left hand     ] right hand     Backslash auto",
     "U screen dimensions and dominant eye   L lens",
     "W save open-hand proportions",
-    "Right click item then N name or Y learn logo",
-    "Ctrl + right click to correct an object",
     "S camera, preview and model timings",
     "Tab previous page   H close",
 ]
@@ -63,7 +47,7 @@ def panel(im, flags, message, help_open):
     text(out, 10, h + 20, message, w - 115, GOLD)
     text(out, w - 88, h + 20, "H   HELP", 84, CYAN)
     for i, (label, state) in enumerate(zip(LABELS, flags)):
-        a, b = i * w // 9, (i + 1) * w // 9
+        a, b = i * w // len(LABELS), (i + 1) * w // len(LABELS)
         cv.rectangle(
             out, (a + 3, h + 30), (b - 3, h + 68), MINT if state else (68, 61, 55), -1
         )
@@ -110,19 +94,3 @@ def boxes(im, items, focus, limit, aiming):
         tag(im, left, top, label, INK, MINT, 0.46)
         if len(used) >= limit:
             break
-
-
-def relative(depth, box, shape):
-    h, w = shape[:2]
-    x, y, r, b = np.int32(
-        np.array(box) * ([depth.shape[1] / w, depth.shape[0] / h] * 2)
-    )
-    dx, dy = (r - x) // 4, (b - y) // 4
-    local = depth[y + dy : b - dy, x + dx : r - dx]
-    if not local.size:
-        return ""
-    low, high = np.percentile(depth[::4, ::4], [10, 90])
-    if high - low < 20:
-        return "Depth unclear"
-    val = (float(np.median(local)) - low) / (high - low)
-    return "Near" if val > 0.66 else "Far" if val < 0.33 else "Mid-range"

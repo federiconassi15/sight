@@ -250,10 +250,7 @@ def optional_plans():
     for key, file in [
         ("palm", PALM),
         ("coco", "yolo26n-seg.onnx"),
-        ("clip", "clip-image.onnx"),
-        ("descriptor", "mobile.onnx"),
         ("sface", FACE),
-        ("depth16", "depth16.onnx"),
     ]:
         path = ROOT / file
         if not path.is_file():

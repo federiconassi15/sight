@@ -293,9 +293,7 @@ class Objects:
             detected = rescan(
                 frame, focus, getattr(self.predict, "primary", self.predict), detected
             )
-            self.zoom = monotonic() + (
-                0.26 if getattr(self.args, "gripped", False) else 0.62
-            )
+            self.zoom = monotonic() + 0.62
         for box, label, score in clean(detected):
             old = max(
                 (b for b in self.previous if b[1] == label),

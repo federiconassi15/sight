@@ -3,7 +3,6 @@
 import argparse
 import os
 import queue
-import subprocess
 import sys
 import threading
 import traceback
@@ -178,7 +177,6 @@ def main(args):
                         ts = 0
                         if (
                             w.active
-                            and ui.reader.image is None
                             and (i <= 1 or ui.aim.samples is None)
                             and not ui.lens.active
                         ):
@@ -252,9 +250,6 @@ def main(args):
             if ui.editor is not None and key != 255:
                 ui.type_key(key)
                 continue
-            if key == 27 and ui.reader.image is not None:
-                ui.key(key)
-                continue
             if (
                 key in (27, ord("q"))
                 or cv.getWindowProperty("Sight", cv.WND_PROP_VISIBLE) < 1
@@ -275,11 +270,8 @@ def main(args):
                 w.active = enabled
     finally:
         for job in (
-            ui.reader.job,
-            ui.learning,
             ui.identity,
             ui.mask,
-            ui.depth,
             ui.update,
         ):
             if job.busy:
@@ -293,8 +285,6 @@ def main(args):
         for w in workers:
             w.join()
     if restart:
-        if args.second and child and child.poll() is None:
-            child.terminate()
         os.execvp(
             "bash",
             [
@@ -325,34 +315,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--fps", type=int, default=45, choices=range(1, 121), metavar="1-120"
     )
-    parser.add_argument("--px-cm", type=float, help="Pixels per cm on desk plane")
-    parser.add_argument(
-        "--llama",
-        action="store_true",
-        help="Use local llama-server on 8080 for inspection",
-    )
-    parser.add_argument(
-        "--second", help="Second camera or MJPEG URL in independent window"
-    )
-    args = parser.parse_args()
-    if args.px_cm is not None and not args.px_cm > 0:
-        parser.error("--px-cm must be positive")
-    child = None
-    if args.second and not args.check:
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                __file__,
-                "--camera",
-                args.second,
-                "--fps",
-                str(args.fps),
-                *(["--cpu"] if args.cpu else []),
-                *(["--gpu"] if args.gpu else []),
-            ]
-        )
-    try:
-        main(args)
-    finally:
-        if child and child.poll() is None:
-            child.terminate()
+    # Accept legacy launch arguments on the first in-place upgrade.
+    parser.add_argument("--px-cm", help=argparse.SUPPRESS)
+    parser.add_argument("--second", help=argparse.SUPPRESS)
+    parser.add_argument("--llama", action="store_true", help=argparse.SUPPRESS)
+    main(parser.parse_args())

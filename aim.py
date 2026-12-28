@@ -4,7 +4,9 @@ import tempfile
 from collections import deque
 from pathlib import Path
 
+import cv2 as cv
 import numpy as np
+from OneEuroFilter import OneEuroFilter
 
 # Follow a serpentine path. Three extra targets are never used for fitting.
 GRID = np.array(
@@ -96,15 +98,13 @@ def warp(uv, mesh):
     if mesh is None:
         return uv
     tri = mesh[TRIANGLES]
-    a = tri[:, 1] - tri[:, 0]
-    b = tri[:, 2] - tri[:, 0]
-    r = uv - tri[:, 0]
-    det = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
-    if np.min(det) < 0.024:
+    if any(cv.contourArea(np.float32(t), oriented=True) < 0.012 for t in tri):
         return uv
-    u = (r[:, 0] * b[:, 1] - r[:, 1] * b[:, 0]) / det
-    v = (a[:, 0] * r[:, 1] - a[:, 1] * r[:, 0]) / det
-    weights = np.column_stack([1 - u - v, u, v])
+    # OpenCV computes the local coordinates in each calibration triangle.
+    basis = np.float32([[0, 0], [1, 0], [0, 1]])
+    matrices = np.array([cv.getAffineTransform(np.float32(t), basis) for t in tri])
+    local = matrices @ np.r_[uv, 1.0]
+    weights = np.column_stack([1 - local.sum(1), local])
     k = np.argmax(weights.min(1))
     return weights[k] @ GRID[TRIANGLES[k]] if weights[k].min() > -0.45 else uv
 
@@ -114,6 +114,10 @@ class Cursor:
         self.pos = None
         self.sigma = 0.01
         self.prev = None
+        self.axes = [
+            OneEuroFilter(45.0, mincutoff=1.0, beta=12.0, dcutoff=1.5) for _ in range(2)
+        ]
+        self.clock = 1.0
 
     def update(self, point, dt, noise):
         if self.pos is None:
@@ -122,13 +126,14 @@ class Cursor:
         dist = np.linalg.norm(delta)
         # Reject a single isolated jump but pass a confirmed movement immediately.
         jump = dist > max(0.055, 3 * noise)
-        if jump and self.prev is not None and np.linalg.norm(point - self.prev) > 0.07:
-            gain = 0.0
-        else:
-            cutoff = 1.0 + min(39.0, 140 * max(0.0, dist - noise * 1.1))
-            gain = 1 - np.exp(-2 * np.pi * dt * cutoff)
+        self.clock += dt
+        if not (
+            jump and self.prev is not None and np.linalg.norm(point - self.prev) > 0.07
+        ):
+            self.pos = np.array(
+                [f(float(x), self.clock) for f, x in zip(self.axes, point)]
+            )
         self.prev = point.copy()
-        self.pos += gain * delta
         self.sigma = 0.8 * self.sigma + 0.2 * min(0.065, dist)
         return self.pos.copy()
 

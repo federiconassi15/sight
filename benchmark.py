@@ -242,5 +242,5 @@ if __name__ == "__main__":
     parser.add_argument("--camera", default="auto")
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--precision", action="store_true")
-    parser.set_defaults(weights=None, size=None, conf=0.36, detail=False, llama=False)
+    parser.set_defaults(weights=None, size=None, conf=0.36, detail=False)
     main(parser.parse_args())

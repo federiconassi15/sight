@@ -13,24 +13,24 @@ from aim import TARGETS, Aim
 from console import Console
 from people import Gallery
 from runtime import pull
-from scene import Item, Scene, marking, specific
+from scene import Item, Scene
 from test_sight import pose
 from tracking import rescan
 
 
 class LiveTests(unittest.TestCase):
     def setUp(self):
-        self.ui = Console(SimpleNamespace(px_cm=None, llama=False))
+        self.ui = Console(SimpleNamespace())
         self.box = Item(1, (100, 100, 400, 400), "monitor", 0.86, 1)
         self.frame = np.zeros((480, 640, 3), np.uint8)
 
     def test_toggles(self):
-        for i, k in enumerate(b"123456789"):
+        for i, k in enumerate(b"123456"):
             other = Console(self.ui.args)
             other.frame = self.frame
-            self.ui.flags = [True] * 9
+            self.ui.flags = [True] * 6
             other.flags = self.ui.flags.copy()
-            other.click(cv.EVENT_LBUTTONDOWN, int((i + 0.5) * 640 / 9), 532)
+            other.click(cv.EVENT_LBUTTONDOWN, int((i + 0.5) * 640 / 6), 532)
             self.ui.key(k)
             self.assertFalse(self.ui.flags[i])
             self.assertEqual(self.ui.flags, other.flags)
@@ -42,22 +42,6 @@ class LiveTests(unittest.TestCase):
         self.assertFalse(self.ui.flags[3])
         self.ui.key(ord("4"))
         self.assertTrue(self.ui.flags[0])
-
-    def test_read_selection(self):
-        self.ui.frame = self.frame
-        self.ui.click(cv.EVENT_LBUTTONDOWN, 580, 89)
-        self.assertIsNotNone(self.ui.reader.image)
-        self.frame[:] = 255
-        with patch.object(self.ui.reader, "start") as read:
-            self.ui.click(cv.EVENT_LBUTTONDOWN, 130, 220)
-            self.ui.click(cv.EVENT_LBUTTONUP, 50, 100)
-            crop = read.call_args.args[0]
-            self.assertEqual(crop.shape, (120, 80, 3))
-            self.assertFalse(crop.any())
-            self.ui.key(32)
-            self.assertEqual(read.call_args.args[0].shape, self.frame.shape)
-        self.ui.key(ord("o"))
-        self.assertIsNone(self.ui.reader.image)
 
     def test_mode_negotiation(self):
         from runtime import negotiate
@@ -78,14 +62,6 @@ class LiveTests(unittest.TestCase):
         negotiate(cap, 45)
         self.assertEqual(cap.get(cv.CAP_PROP_FRAME_WIDTH), 960)
 
-    def test_no_background_inspection(self):
-        self.ui.flags[6] = True
-        self.ui.scene.visible = [self.box]
-        with patch.object(self.ui, "inspect") as inspect:
-            self.ui.analyze(self.frame, self.frame, 1)
-            inspect.assert_not_called()
-        self.assertIsNone(self.ui.focus)
-
     def test_focus_filter(self):
         for label in ["wall", "person", "gadget", "table", "sleeve"]:
             self.box.label = label
@@ -95,13 +71,6 @@ class LiveTests(unittest.TestCase):
         other = Item(2, (110, 110, 220, 220), "cup", 0.95, 1)
         self.assertIs(pt.target([other, self.box], (160, 160), self.box), self.box)
 
-    def test_depth_regions(self):
-        from display import relative
-
-        depth = np.tile(np.arange(256, dtype=np.uint8), (256, 1))
-        self.assertEqual(relative(depth, (0, 0, 50, 100), depth.shape), "Far")
-        self.assertEqual(relative(depth, (200, 0, 255, 100), depth.shape), "Near")
-
     def test_hand_refinement(self):
         from vision import fused
 
@@ -109,12 +78,6 @@ class LiveTests(unittest.TestCase):
         xyz = np.column_stack([p, np.zeros(len(p))])
         self.assertEqual(fused((False,) * 5, xyz, (2, 0.96)), (True,) * 5)
         self.assertIsNone(fused(None, xyz, (2, 0.96)))
-
-    def test_reader_fallback(self):
-        from reader import recognize
-
-        with patch("reader.neural_text", return_value="Hello\nSight"):
-            self.assertEqual(recognize(self.frame), "Hello\nSight")
 
     def test_regions(self):
         for xy, name in [
@@ -183,13 +146,6 @@ class LiveTests(unittest.TestCase):
             self.assertIn("retry", result)
             self.assertTrue(np.array_equal(loaded.matrix, Aim(path).matrix))
 
-    def test_holding(self):
-        p, _s = pose(0)
-        p += np.array([200, 75])
-        self.assertIs(pt.holding([self.box], p, (False,) * 5), self.box)
-        self.assertIsNone(pt.holding([self.box], p + 500, (False,) * 5))
-        self.assertIsNone(pt.holding([self.box], p, (True,) * 5))
-
     def test_gallery(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "faces.npy"
@@ -203,16 +159,6 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             g.clear()
             self.assertFalse(path.exists())
-
-    def test_markings(self):
-        self.assertEqual(marking("Logitech Webcam C920"), "Logitech C920")
-        self.assertEqual(marking("unknown 101"), "")
-
-    def test_evidence(self):
-        ans = {"kind": "webcam", "brand": "Logitech", "model": "C920"}
-        self.assertEqual(specific(ans, "Logitech"), "Logitech webcam")
-        self.assertEqual(specific(ans, "Logitech C920"), "Logitech C920 webcam")
-        self.assertEqual(specific(ans, ""), "webcam")
 
     def test_rescan(self):
         result = rescan(
@@ -248,11 +194,60 @@ class LiveTests(unittest.TestCase):
     def test_whole_window(self):
         now = monotonic()
         ui = self.ui
-        ui.flags = [True] * 9
-        for job in (ui.read, ui.mask, ui.identity, ui.depth):
+        ui.flags = [True] * 6
+        for job in (ui.mask, ui.identity):
             job.next = float("inf")
         data = {
             "objects": [(self.box.box, "monitor", 0.95)],
             "hands": [(*pose(1), (False, True, False, False, False))],
         }
         self.assertTrue(ui.draw(self.frame, data, "ok", 45, now, now).any())
+
+    def test_face_without_body_and_stale_enrollment(self):
+        ui = self.ui
+        ui.key(ord("2"))
+        ui.key(ord("5"))
+        self.assertEqual(ui.flags, [True, False, True, True, True, False])
+        ui.identity.next = float("inf")
+        now = monotonic()
+        face = ((100, 100, 100, 100), np.ones(128))
+        ui.identity.result = (now, [face])
+        ui.analyze(self.frame, self.frame, now)
+        self.assertIsNotNone(ui.enroll)
+        ui.analyze(self.frame, self.frame, now + 0.4)
+        self.assertIsNone(ui.enroll)
+        ui.identity.result = (now, [face, face])
+        ui.analyze(self.frame, self.frame, now)
+        self.assertIsNone(ui.enroll)
+        ui.key(ord("5"))
+        self.assertIsNone(ui.identity.result)
+
+    def test_core_controls(self):
+        from display import LABELS
+
+        self.assertEqual(
+            LABELS, ["Hands", "Body", "Targets", "Point", "Face ID", "Motion"]
+        )
+        for key in b"789oitynzr":
+            self.ui.key(key)
+        self.assertEqual(self.ui.flags, [True] * 4 + [False, False])
+        self.assertIsNone(self.ui.editor)
+        self.assertEqual(self.ui.limit, 0)
+
+    def test_yunet_scaled_coordinates(self):
+        from unittest.mock import Mock
+
+        from people import Faces
+
+        model = Faces()
+        model.detector = Mock()
+        model.model = Mock()
+        model.detector.detect.return_value = (
+            1,
+            np.array([[10, 20, 45, 60] + [20] * 10 + [0.95]], np.float32),
+        )
+        model.model.feature.return_value = np.array([[3.0, 4.0]])
+        ((box, v),) = model(np.zeros((720, 1280, 3), np.uint8))
+        self.assertEqual(box, (20, 40, 90, 120))
+        np.testing.assert_allclose(v, [0.6, 0.8])
+        self.assertEqual(model.model.alignCrop.call_args.args[1][4], 40)

@@ -13,39 +13,19 @@ ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 PALM = "palm_detection_mediapipe_2023feb.onnx"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
-CLIP_URL = "https://huggingface.co/Xenova/mobileclip_s0/resolve/757d59c9c6870a76a4b0306f05f5061bca15c39f/"
+YUNET = "face_detection_yunet_2023mar.onnx"
 MODELS = {
     PALM: (
         ZOO + "palm_detection_mediapipe/" + PALM,
         "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c",
     ),
-    "mobileclip-LICENSE": (
-        CLIP_URL + "LICENSE",
-        "18e4e6b95d7272051fabdad125ba0467549c181ef20b7fa0eafbac3825471483",
-    ),
-    "clip-text.onnx": (
-        CLIP_URL + "onnx/text_model_quantized.onnx",
-        "b8557b10e5c23a0126c6d2e6eba48d240484979007917d128953b31618a04211",
-    ),
-    "clip-tokens.json": (
-        CLIP_URL + "tokenizer.json",
-        "72ed5c96db5729294468543e4bc75fce14ca63f58e37300290189ba1c1e52b85",
-    ),
-    "clip-image.onnx": (
-        CLIP_URL + "onnx/vision_model.onnx",
-        "17d3c037b1d488c10c50e09f6009ea5a198caef4e0e8f4ea5617b7cb2d067ac0",
+    YUNET: (
+        ZOO + "face_detection_yunet/" + YUNET,
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
     ),
     "yolo26n-seg.pt": (
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-seg.pt",
         "361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f",
-    ),
-    "mobile.onnx": (
-        "https://media.githubusercontent.com/media/onnx/models/main/validated/vision/classification/mobilenet/model/mobilenetv2-12.onnx",
-        "c0c3f76d93fa3fd6580652a45618618a220fced18babf65774ed169de0432ad5",
-    ),
-    "depth16.onnx": (
-        "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx",
-        "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04",
     ),
     "gesture.task": (
         "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
@@ -58,10 +38,6 @@ MODELS = {
     FACE: (
         ZOO + "face_recognition_sface/" + FACE,
         "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
-    ),
-    "depth.onnx": (
-        "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
-        "fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d",
     ),
 }
 
@@ -314,19 +290,6 @@ class Face:
         if self.engine:
             return self.engine.run(cv.dnn.blobFromImage(aligned, swapRB=True))[0].copy()
         return self.base.feature(aligned)
-
-
-class Depth:
-    def __init__(self, accelerated=False):
-        self.net = Runner("depth16", "depth.onnx", accelerated)
-
-    def __call__(self, frame):
-        rgb = cv.resize(frame, (294, 196))[:, :, ::-1] / 255.0
-        blob = ((rgb - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]).transpose(
-            2, 0, 1
-        )
-        raw = self.net(blob[None].astype(np.float32))[0].squeeze()
-        return cv.normalize(raw, None, 0, 255, cv.NORM_MINMAX, cv.CV_8U)
 
 
 if __name__ == "__main__":

@@ -14,9 +14,6 @@ CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
 EXTRA = {
     "coco": (384, 384),
     "sface": (112, 112),
-    "clip": (256, 256),
-    "descriptor": (224, 224),
-    "depth16": (196, 294),
 }
 
 

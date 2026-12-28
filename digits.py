@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from OneEuroFilter import OneEuroFilter
 
 WEIGHTS = [
     np.asarray(a)
@@ -119,10 +120,42 @@ class Track:
     stamp: float
     v: np.ndarray = field(default_factory=lambda: np.zeros(2))
     history: deque = field(default_factory=lambda: deque(maxlen=3))
-    trail: deque = field(default_factory=lambda: deque(maxlen=32))
     last_valid: object = None
 
-    pinches: deque = field(default_factory=lambda: deque(maxlen=6))
+    filters: dict = field(default_factory=dict)
+
+    def smooth(self, points, valid, now):
+        """Keep 2D and wrist-relative 3D filters local to this hand."""
+        dim = points.shape[1]
+        scale = max(
+            1e-6,
+            float(np.linalg.norm(points[9] - points[0])),
+            float(np.linalg.norm(points[5] - points[17])),
+        )
+        if not valid[[0, 5, 9, 17]].all() or not np.isfinite(points).all():
+            self.filters.pop(dim, None)
+            return points
+        previous, bank = self.filters.get(dim, (-1, {}))
+        if not 0 < now - previous <= 0.16:
+            bank = {}
+        self.filters[dim] = (now, bank)
+        out = points.astype(float, copy=True)
+        for k, point in enumerate(points):
+            if not valid[k]:
+                bank.pop(k, None)
+                continue
+            if k not in bank:
+                bank[k] = [
+                    OneEuroFilter(45.0, mincutoff=2.2, beta=5.0, dcutoff=2.0)
+                    for _ in point
+                ]
+            # Filter the wrist in fixed units and other joints in palm lengths.
+            unit = scale if k else (100.0 if dim == 2 else 0.1)
+            raw = (point - points[0] if k else point) / unit
+            out[k] = [f(float(x), now) * unit for f, x in zip(bank[k], raw)]
+            if k:
+                out[k] += out[0]
+        return out
 
     def update(self, p, s, now, measured=None):
         dt = now - self.stamp
@@ -133,8 +166,6 @@ class Track:
             self.last_valid = np.full(21, -100.0)
         if dt > 0.16:
             self.history.clear()
-            self.trail.clear()
-            self.pinches.clear()
         seen = (s if measured is None else measured) > 0.28
         guessed = (~seen) & (s > 0.28)
         hidden = (s <= 0.28) & (now - self.last_valid < 0.105)
@@ -157,37 +188,8 @@ class Track:
                     s[k] = 0.33
         self.last_valid[seen] = now
         hidden |= guessed
-        if seen[4] and seen[8]:
-            span = np.linalg.norm(p[4] - p[8]) / max(10, np.linalg.norm(p[9] - p[0]))
-            if (
-                not self.pinches
-                or span < 0.22
-                and not self.pinches[-1][1]
-                or span > 0.40
-                and self.pinches[-1][1]
-            ):
-                self.pinches.append((now, span < 0.22))
         self.stamp, self.p = now, p.copy()
-        self.trail.append((now, p[8].copy()))
         return p, s, hidden
-
-    def motion(self, scale):
-        if (
-            len(self.pinches) >= 3
-            and self.pinches[-1][1]
-            and self.stamp - self.pinches[-1][0] < 0.24
-            and self.stamp - self.pinches[-3][0] < 0.65
-        ):
-            return "Double pinch"
-        pts = [p for t, p in self.trail if self.stamp - t < 0.32]
-        if len(pts) < 4:
-            return ""
-        dx, dy = (pts[-1] - pts[0]) / scale
-        if abs(dx) > 1.4 and abs(dx) > abs(dy) * 2:
-            return "Swipe right" if dx > 0 else "Swipe left"
-        if abs(dy) > 1.4 and abs(dy) > abs(dx) * 2:
-            return "Swipe down" if dy > 0 else "Swipe up"
-        return ""
 
 
 def associate(poses, tracks, now):

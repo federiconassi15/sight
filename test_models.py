@@ -146,21 +146,3 @@ class Models(unittest.TestCase):
         mesh[4] += [0.07, -0.04]
         for x, y in zip(mesh, aim.GRID):
             np.testing.assert_allclose(aim.warp(x, mesh), y, atol=1e-5)
-
-    def test_product_identification(self):
-        self.assertEqual(scene.marking("Logitech 1080p 30FPS C920"), "Logitech C920")
-        self.assertEqual(scene.marking("HP EliteBook 640 G11"), "HP EliteBook 640 G11")
-        self.assertEqual(
-            scene.marking("Samsung Galaxy S24 Ultra"), "Samsung Galaxy S24 Ultra"
-        )
-        with (
-            patch("scene.read_crop", return_value="Logitech C922"),
-            patch("scene.neural_text", return_value="Logitech C920"),
-        ):
-            detail, text = scene.inspect_crop(
-                self.frame, False, [self.frame, self.frame]
-            )
-            self.assertEqual(detail, "Logitech C920")
-            detail, text = scene.inspect_crop(self.frame, False, [self.frame])
-            self.assertNotIn("C920", detail)
-            self.assertIn("Conflicting", text)

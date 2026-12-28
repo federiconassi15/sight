@@ -93,7 +93,7 @@ def eligible(o, size):
     fraction = area(o.box) / max(1, size[0] * size[1])
     return (
         0.001 <= fraction <= 0.78
-        and (o.score >= 0.53 or o.detail)
+        and o.score >= 0.53
         and (len(o.votes) >= 2 or o.score >= 0.78)
     )
 
@@ -134,28 +134,6 @@ def side_hit(objects, tip, d):
                     hits.append((distance(tip, a) / max(0.2, o.score), o, pt))
                     break
     return min(hits, key=lambda h: h[0])[1:] if hits else (None, None)
-
-
-def holding(objects, p, bits):
-    palm = max(10, distance(p[0], p[9]))
-    if bits and sum(bits) >= 4:
-        return None
-    choices = []
-    for o in objects:
-        x, y, r, b = o.box
-        if o.label.lower() in IGNORE or area(o.box) > 18 * palm**2:
-            continue
-        contacts = p[[4, 8, 12, 16, 20, 5, 9, 13]]
-        delta = (
-            np.linalg.norm(contacts - np.clip(contacts, [x, y], [r, b]), axis=1) / palm
-        )
-        if o.mask is not None:
-            inside = [v for v in contacts if contains(o.box, v)]
-            if inside and not any(o.on_surface(v) for v in inside):
-                continue
-        if delta[0] < 0.35 and min(delta[1:5]) < 0.28 and (delta < 0.32).sum() >= 3:
-            choices.append((delta.mean() + area(o.box) / palm**2 * 0.025, o))
-    return min(choices, key=lambda a: a[0])[1] if choices else None
 
 
 def ring(im, pt, obj=None, uncertainty=None):

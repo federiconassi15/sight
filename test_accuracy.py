@@ -12,7 +12,6 @@ import numpy as np
 import acceleration
 import digits
 import geometry
-import products
 import vision
 from aim import Aim
 from console import Console
@@ -144,16 +143,6 @@ class AccuracyTests(unittest.TestCase):
         self.assertTrue(np.isfinite(signals[2:8]).all())
         self.assertGreater(confidence, 0.18)
 
-    def test_double_pinch(self):
-        p, s = pose(1)
-        track = digits.Track(1, p, 0)
-        for k, closed in enumerate([False, True, False, True]):
-            q = p.copy()
-            if closed:
-                q[4] = q[8]
-            track.update(q, s, k * 0.09)
-        self.assertEqual(track.motion(100), "Double pinch")
-
     def test_lock_requires_same_hand_and_real_time(self):
         ui = Console(SimpleNamespace())
         o = Item(1, (20, 20, 80, 80), "mug", 0.85, 1)
@@ -181,26 +170,6 @@ class AccuracyTests(unittest.TestCase):
         args = SimpleNamespace(fps=45, aiming=True, hand_latency=0.08, hot=True)
         self.assertAlmostEqual(cadence("hands", args), 1 / 45)
         self.assertGreater(cadence("objects", args), cadence("body", args))
-
-    def test_verified_code_and_conflict(self):
-        cat = products.Catalog(path=self.root)
-        with (
-            patch.object(products, "ROOT", self.root),
-            patch.object(products, "codes", return_value={"abc"}),
-        ):
-            cat.save(self.frame, "first", (0, 0, 100, 100))
-            self.assertEqual(cat.match(self.frame), "first")
-            cat.save(self.frame, "other", (0, 0, 100, 100))
-            self.assertEqual(cat.match(self.frame), "")
-
-    def test_logo_abstains(self):
-        scores = np.zeros((2, len(products.BRANDS) + 6))
-        scores[:, 0] = 0.33
-        self.assertEqual(products.consensus(scores), "Logitech")
-        scores[0, 1] = 0.32
-        self.assertFalse(products.consensus(scores))
-        scores[:, -1] = 0.45
-        self.assertFalse(products.consensus(scores))
 
     def test_stale_mask_expires(self):
         scene = Scene()

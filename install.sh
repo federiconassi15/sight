@@ -10,6 +10,7 @@ fi
 py=.venv/bin/python
 "$py" -m pip install --upgrade pip
 # Reuse an existing JetPack-compatible torch/torchvision pair when present.
+.venv/bin/python -m pip install OneEuroFilter==0.2.1
 "$py" -m pip install "ultralytics==8.4.263" "opencv-python>=4.10,<5.2,!=4.13.0.90" onnxruntime tqdm
 # RTMLib declares two overlapping OpenCV distributions. Only one is needed.
 "$py" -m pip install --no-deps rtmlib==0.0.16
@@ -33,15 +34,7 @@ PY
 "$py" -m pip install 'onnx>=1.17,<1.21' || echo 'Secondary export unavailable'
 .venv/bin/python extras.py
 .venv/bin/python -m pip install --only-binary=:all: ai-edge-litert==2.5.0 || echo 'Gesture classifier unavailable, keeping landmark geometry'
-.venv/bin/python -m pip install --only-binary=:all: rapidocr-onnxruntime==1.4.4 || echo 'Neural OCR unavailable, keeping Tesseract'
-.venv/bin/python -m pip install --only-binary=:all: 'tokenizers==0.22.2' || echo 'Visual brand suggestions unavailable'
-.venv/bin/python -m pip install --only-binary=:all: zxing-cpp || echo 'Barcode scanning unavailable'
 bash gpu.sh
-if command -v ollama >/dev/null && ollama list >/dev/null 2>&1; then
-    ollama pull qwen3-vl:2b || echo "Qwen unavailable. Live tracking still works."
-else
-    echo 'Optional inspection needs local Ollama and ollama pull qwen3-vl:2b'
-fi
 echo 'Ready. Run bash run.sh to launch again.'
 if [[ -n "${DISPLAY:-}" ]]; then exec bash run.sh; fi
 echo 'Launch from a terminal on the graphical desktop.'

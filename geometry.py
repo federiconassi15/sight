@@ -79,44 +79,6 @@ def screen_ray(p, d, size, screen, lens=None):
     )
 
 
-def depth_hit(depth, tip, d, size, items):
-    """Intersect the finger ray with a relative-depth height field, in image space."""
-    if depth is None or not items or np.linalg.norm(d[:2]) < 0.15:
-        return None, None
-    h, w = depth.shape
-    scale = np.array([w, h]) / size
-    start = tip * scale
-    x, y = np.int32(np.clip(start, 0, [w - 1, h - 1]))
-    z = float(np.median(depth[max(y - 2, 0) : y + 3, max(x - 2, 0) : x + 3]))
-    direction = d[:2] / np.linalg.norm(d[:2])
-    lengths = np.arange(12, max(size) * 1.3, 4)
-    line = tip + lengths[:, None] * direction
-    predicted = z - 255 * lengths / max(size) * d[2] / np.linalg.norm(d[:2])
-    candidates = {}
-    for xy, estimated in zip(line, predicted):
-        x, y = np.int32(xy * scale)
-        if not (0 <= x < w and 0 <= y < h):
-            break
-        if abs(float(depth[y, x]) - estimated) > 36:
-            continue
-        for o in items:
-            l, t, r, b = o.box
-            if l <= xy[0] < r and t <= xy[1] < b and o.on_surface(xy):
-                candidates.setdefault(o, []).append(
-                    (xy, abs(float(depth[y, x]) - estimated))
-                )
-    # An isolated matching pixel on a silhouette is unreliable.
-    for obj, hits in candidates.items():
-        if len(hits) >= 3:
-            return obj, min(
-                hits,
-                key=lambda v: (
-                    v[1] + 0.015 * np.linalg.norm(v[0] - hits[len(hits) // 2][0])
-                ),
-            )[0]
-    return None, None
-
-
 class Lens:
     """Collect ten distinct views of a planar board. Only store coefficients."""
 

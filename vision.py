@@ -143,7 +143,6 @@ class HandFrames(list):
         self.ids = []
         self.confidence = []
         self.counts = []
-        self.motion = []
         self.hidden = []
         self.behind = []
         self.signs = []
@@ -279,6 +278,8 @@ class Hands:
             p, s, hidden = track.update(
                 p, s, now, measured[i] if measured is not None else None
             )
+            visible = (s > 0.28) & ~hidden
+            p = track.smooth(p, visible, now)
             result.hidden.append(hidden)
             result.behind.append(np.zeros(21, bool))
             history = track.history
@@ -293,6 +294,7 @@ class Hands:
                 if xyz is not None and np.isfinite(xyz).all():
                     from palms import behind
 
+                    xyz = track.smooth(xyz, visible, now)
                     result.behind[-1] = behind(p, xyz)
                     prob, valid = digits.scores(xyz, self.profile)
                     supported = valid & (abs(prob - 0.5) > 0.40)
@@ -349,7 +351,6 @@ class Hands:
             result.ids.append(track.uid)
             result.confidence.append(confidence)
             result.counts.append(count)
-            result.motion.append(track.motion(max(15, distance(p[0], p[9]))))
         return result
 
 
@@ -366,7 +367,7 @@ def pose_adapter(model, limit):
 def load(kind, args):
     accelerated = gpu.use_gpu(args)
     if kind == "objects":
-        from products import Dual
+        from targets import Dual
     if kind == "objects" and accelerated:
         if args.weights and args.weights != "yoloe-26s-seg-pf.pt":
             raise ValueError("GPU plans require the built-in YOLOE weights")
