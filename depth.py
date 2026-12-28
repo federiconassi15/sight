@@ -87,13 +87,15 @@ class Limb:
         self.wrist = sample(depth, elbow + 0.88 * (wrist - elbow), size)
         self.elbow = sample(depth, elbow, size)
         self.shoulder = None if shoulder is None else sample(depth, shoulder, size)
+        eye = arm[6] if len(arm) > 6 else None
+        self.head = None if eye is None else sample(depth, eye, size, 3, 50)
         # The forearm continues into the hand at its own slope.
         slope = np.clip((self.wrist - self.elbow) / 0.88, -0.3, 0.3)
         self.hand = self.wrist + 0.4 * slope
 
     def settle(self, old, share=0.5):
         """Average the shape of the arm over consecutive maps, whose scales differ."""
-        for name in ("elbow", "hand", "shoulder"):
+        for name in ("elbow", "hand", "shoulder", "head"):
             now, before = getattr(self, name), getattr(old, name)
             if now is not None and before is not None:
                 ratio = (1 - share) * now / self.wrist + share * before / old.wrist
@@ -165,6 +167,36 @@ def fuse(ray, limb, trust, span):
     return ray if length < 0.3 else mixed / length
 
 
+def sightline(ray, limb, arm, tip, size, lens=None):
+    """Turn the finger direction toward the line from the eye through the fingertip.
+
+    People put the fingertip on the line between their eye and the target. The finger
+    and the arm themselves aim above it, so following them lands too high.
+    """
+    eye = arm[6] if len(arm) > 6 else None
+    if eye is None or limb.head is None or limb.shoulder is None:
+        return ray
+    focal, center = geometry.intrinsics(size, lens)
+    # The head sits above the shoulders, whatever the map says about hair or a wall.
+    away = np.clip(limb.head, 0.88 * limb.shoulder, 1.08 * limb.shoulder)
+    line = tip - np.r_[(eye - center) / focal * away, away]
+    reach = np.linalg.norm(line)
+    wrist, elbow, shoulder = arm[0], arm[1], arm[3]
+    bones = np.linalg.norm(elbow - shoulder) + np.linalg.norm(wrist - elbow)
+    stretch = np.linalg.norm(wrist - shoulder) / max(1.0, bones)
+    if reach < 0.25:
+        return ray
+    line /= reach
+    share = SIGHT * np.clip((stretch - 0.6) / 0.25, 0, 1)
+    # A finger that points somewhere else entirely is not aimed by eye.
+    share *= np.clip((float(ray @ line) - 0.64) / 0.13, 0, 1)
+    mixed = (1 - share) * ray + share * line
+    return mixed / np.linalg.norm(mixed)
+
+
+SIGHT = 0.8  # Trust in the line of sight with a stretched arm.
+
+
 def at_hand(depth, joints, size, limb=None):
     """Distance of the hand in the map's own scale."""
     points = [joints[[0, 5, 9, 13, 17]].mean(0), *joints[[0, 5, 9]]]
@@ -200,14 +232,15 @@ def bundle(ray):
 
 
 def land(depth, tip, rays, size, lens=None):
-    """Walk along the rays until they pass through a visible surface.
+    """Walk along the rays from one or many fingertips until they pass a surface.
 
     Returns the pixel each ray lands on and its distance from the finger, NaN where a
     ray leaves the picture or never touches anything.
     """
     h, w = depth.shape
     focal, center = geometry.intrinsics(size, lens)
-    points = tip + rays[:, None] * STEPS[None, :, None]
+    start = np.broadcast_to(tip, rays.shape)
+    points = start[:, None] + rays[:, None] * STEPS[None, :, None]
     z = points[..., 2]
     ahead = z > 0.12
     pixels = points[..., :2] / np.maximum(z, 0.12)[..., None] * focal + center
@@ -223,7 +256,7 @@ def land(depth, tip, rays, size, lens=None):
     limit = 0.12 + 1.5 * np.diff(STEPS)
     # A hand close to its target can already measure slightly behind the surface.
     gap[:, 0] = np.where(
-        (gap[:, 0] >= 0) & (gap[:, 0] < 0.12 * tip[2]), -1e-6, gap[:, 0]
+        (gap[:, 0] >= 0) & (gap[:, 0] < 0.12 * start[:, 2]), -1e-6, gap[:, 0]
     )
     crossed[:, 1:] = (
         seen[:, 1:] & (gap[:, :-1] < 0) & (gap[:, 1:] >= 0) & (gap[:, 1:] < limit)
@@ -248,6 +281,16 @@ def nearness(objects, spots, size):
     return shares / np.maximum(4.0, shares.sum(0))
 
 
+def center(spots, weights):
+    """Weighted median of landing pixels."""
+    result = np.empty(2)
+    for k in (0, 1):
+        order = np.argsort(spots[:, k])
+        total = np.cumsum(weights[order])
+        result[k] = spots[order[np.searchsorted(total, 0.5 * total[-1])], k]
+    return result
+
+
 SNAP = 0.05  # Snap distance as a share of the picture width.
 LARGE = 0.2  # Anything filling more of the picture is background, not a target.
 
@@ -264,7 +307,7 @@ class Sight3D:
         self.hits = 0.0
         self.spot = None
 
-    def update(self, stamp, objects, spots, size):
+    def update(self, stamp, objects, spots, size, weights=None):
         """Return the chosen object and landing pixel, or None for either."""
         keep = 0.0
         if self.stamp is not None and 0 <= stamp - self.stamp < 0.4:
@@ -272,12 +315,19 @@ class Sight3D:
         else:
             self.reset()
         self.stamp = stamp
-        good = spots[np.isfinite(spots[:, 0])]
-        self.hits = keep * self.hits + (1 - keep) * len(good) / len(spots)
+        if weights is None:
+            weights = np.full(len(spots), 1 / len(spots))
+        landed = np.isfinite(spots[:, 0])
+        # People mostly point at things in view, so of two poses that look the same
+        # the one that reaches something is likelier.
+        weights = weights * np.where(landed, 1, AWAY)
+        weights = weights / weights.sum()
+        good, weights = spots[landed], weights[landed]
+        self.hits = keep * self.hits + (1 - keep) * weights.sum()
         objects = [
             o for o in objects if pointing.area(o.box) < LARGE * size[0] * size[1]
         ]
-        shares = nearness(objects, good, size).sum(1) / len(spots)
+        shares = nearness(objects, good, size) @ weights
         fresh = {o.id: v for o, v in zip(objects, shares)}
         self.votes = {
             k: keep * self.votes.get(k, 0) + (1 - keep) * v for k, v in fresh.items()
@@ -285,7 +335,7 @@ class Sight3D:
         if self.hits < HITS or not len(good):
             self.spot = None
             return None, None
-        middle = np.median(good, axis=0)
+        middle = center(good, weights)
         near = self.spot is not None and np.linalg.norm(middle - self.spot) < 200
         self.spot = self.spot + (1 - keep) * (middle - self.spot) if near else middle
         best = max(objects, key=lambda o: self.votes[o.id], default=None)
@@ -295,6 +345,7 @@ class Sight3D:
 
 
 HITS = 0.4  # Share of plausible directions that must reach a surface.
+AWAY = 0.35  # Likelihood of a direction that reaches nothing in view.
 CHOOSE = 0.2  # Evidence needed to name an object rather than show only the spot.
 
 

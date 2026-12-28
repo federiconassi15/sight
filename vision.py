@@ -502,9 +502,11 @@ def at_hip(p, side, trunk):
 
 
 def forearms(poses):
-    """Wrist, elbow, body size, shoulder, torso length, at rest for every visible arm."""
+    """Wrist, elbow, body size, shoulder, torso length, at rest and eye of every arm."""
     found = []
     for p, s in poses:
+        seen = [i for i in (1, 2) if s[i] > 0.4] or [i for i in (0,) if s[i] > 0.4]
+        eye = p[seen].mean(0).astype(float) if seen else None
         torso = p[5:13][s[5:13] > 0.35]
         size = float(np.linalg.norm(np.ptp(torso, axis=0))) * 0.5 if len(torso) else 0
         trunk = [np.linalg.norm(p[5 + i] - p[11 + i]) for i in (0, 1)]
@@ -515,7 +517,7 @@ def forearms(poses):
                 shoulder = p[5 + i].astype(float) if s[5 + i] > 0.4 else None
                 wrist, elbow = p[9 + i].astype(float), p[7 + i].astype(float)
                 rests = trunk is not None and at_hip(p, i, trunk)
-                found.append((wrist, elbow, size, shoulder, trunk, rests))
+                found.append((wrist, elbow, size, shoulder, trunk, rests, eye))
     return found[:4]
 
 

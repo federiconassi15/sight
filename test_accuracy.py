@@ -17,7 +17,7 @@ from aim import Aim
 from console import Console
 from scene import Item, Scene
 from sight import cadence
-from test_sight import pose
+from test_sight import control, pose
 
 
 class AccuracyTests(unittest.TestCase):
@@ -194,8 +194,9 @@ class AccuracyTests(unittest.TestCase):
                 "new",
             ],
         ) as call:
+            ui.show(ui.frame, [], 0)
             for _ in range(2):
-                ui.click(cv.EVENT_LBUTTONDOWN, 580, 60)
+                ui.click(cv.EVENT_LBUTTONDOWN, *control(ui, "update"))
             ui.update.thread.join(1)
             self.assertEqual(ui.update.result[1], "restart")
             self.assertEqual(

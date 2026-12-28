@@ -1,0 +1,138 @@
+import unittest
+from types import SimpleNamespace
+
+import cv2 as cv
+import numpy as np
+
+import depth
+import posture
+import vision
+from console import Console
+from display import Glide, Steady, side_width
+from scene import Item
+
+SIZE = np.array([1280, 720])
+
+
+class Limb:
+    """Measured distances of an arm that reaches into the room."""
+
+    shoulder, elbow, wrist, hand, head = 2.0, 2.15, 2.3, 2.4, 2.0
+
+
+class ViewTests(unittest.TestCase):
+    def test_short_changes_are_not_shown(self):
+        shown = Steady(delay=0.25, hold=0.7, value="1")
+        shown.update("1", 0)
+        for k in range(20):
+            self.assertEqual(shown.update("12"[k % 2], k * 0.04), "1")
+        self.assertEqual(shown.update(None, 1.0), "1")
+        for k in range(10):
+            last = shown.update("3", 1.1 + 0.04 * k)
+        self.assertEqual(last, "3")
+        for k in range(30):
+            last = shown.update(None, 2 + 0.04 * k)
+        self.assertIsNone(last)
+
+    def test_glide_calms_trembling_and_follows_moves(self):
+        rng = np.random.default_rng(1)
+        glide = Glide(1000)
+        raw = 500 + rng.normal(0, 4, (100, 2))
+        calm = np.array([glide.update(p, k / 24) for k, p in enumerate(raw)])
+        self.assertLess(np.diff(calm[20:], axis=0).std(), 0.3 * np.diff(raw).std())
+        for k in range(12):
+            value = glide.update([800, 500], (100 + k) / 24)
+        self.assertLess(np.linalg.norm(value - [800, 500]), 40)
+
+    def test_layout_never_shifts(self):
+        ui = Console(SimpleNamespace())
+        im = np.zeros((720, 960, 3), np.uint8)
+        shapes, hits = set(), []
+        for k, lines in enumerate(([], ["Broken"], ["a"] * 20, [])):
+            ui.focus = (
+                None if k % 2 else Item(1, (9, 9, 99, 99), "a very long name", 1, 1)
+            )
+            out = ui.show(im, lines, k, fps=24)
+            shapes.add(out.shape)
+            hits.append(list(ui.view.hits))
+        self.assertEqual(shapes, {(720, 960 + side_width(720), 3)})
+        self.assertTrue(all(h == hits[0] for h in hits))
+        self.assertEqual({k for _, k in hits[0]}, {*b"123456h", "update"})
+
+    def test_technical_details_only_on_request(self):
+        ui = Console(SimpleNamespace())
+        im = np.zeros((480, 640, 3), np.uint8)
+        status = "Camera 24 fps   1 hands 15ms"
+        seen = []
+        show = ui.show
+        ui.show = lambda im, lines, *a: seen.append(lines) or show(im, lines, *a)
+        ui.draw(im, {}, status, 24, 1.0, 1.0)
+        ui.stats = True
+        ui.draw(im, {}, status, 24, 1.1, 1.1)
+        self.assertEqual(seen, [[], ["Camera 24 fps", "1 hands 15ms"]])
+
+
+class PostureTests(unittest.TestCase):
+    def arm(self, eye=(640, 180)):
+        f = lambda *p: np.array(p, float)
+        return f(860, 330), f(760, 310), 200.0, f(690, 290), 330.0, False, f(*eye)
+
+    def test_far_arm_aims_into_the_room(self):
+        ray = np.array([0.7, 0.2, 0.68])
+        tips, rays, weights = posture.poses(
+            self.arm(),
+            Limb(),
+            np.array([920.0, 345.0]),
+            ray / np.linalg.norm(ray),
+            SIZE,
+        )
+        self.assertAlmostEqual(weights.sum(), 1)
+        self.assertTrue(np.isfinite(tips).all())
+        np.testing.assert_allclose(np.linalg.norm(rays, axis=1), 1)
+        self.assertGreater(posture.middle(rays, weights)[2], 0.2)
+
+    def test_unknown_shoulder_has_no_poses(self):
+        arm = list(self.arm())
+        arm[3] = None
+        self.assertIsNone(posture.poses(arm, Limb(), arm[0], np.eye(3)[2], SIZE))
+
+    def test_weighted_center(self):
+        spots = np.array([[0.0, 0.0], [10.0, 5.0], [900.0, 900.0]])
+        np.testing.assert_allclose(
+            depth.center(spots, np.array([0.2, 0.6, 0.2])), [10, 5]
+        )
+
+    def test_sideways_finger_names_nothing(self):
+        sight = depth.Sight3D()
+        spots = np.full((100, 2), np.nan)
+        spots[:5] = 300
+        item = Item(1, (250, 250, 350, 350), "cup", 0.9, 1)
+        found, spot = sight.update(0, [item], spots, SIZE)
+        self.assertIsNone(found)
+        self.assertIsNone(spot)
+
+    def test_console_uses_arm_poses(self):
+        """The whole path from hand to target with a person in front of a wall."""
+        ui = Console(SimpleNamespace())
+        ui.depth.available = True
+        arm = self.arm()
+        room = np.full((216, 384), 3.0)
+        ui.map = room, {None: 2.4}, []
+        p = np.linspace(arm[0], [920, 345], 21)
+        metric = np.array([0.5, 0.0, 2.4]), np.array([0.6, 0.15, 0.78])
+        focus, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)
+        self.assertIsNone(focus)
+        self.assertGreater(pos[0], 920)
+
+    def test_eye_is_part_of_the_arm(self):
+        p = np.zeros((133, 2))
+        s = np.zeros(133)
+        p[[1, 2]] = [[100, 50], [120, 50]]
+        p[[5, 7, 9]] = [[90, 120], [60, 160], [40, 200]]
+        s[[1, 2, 5, 7, 9]] = 0.9
+        np.testing.assert_allclose(vision.forearms([(p, s)])[0][6], [110, 50])
+
+
+if __name__ == "__main__":
+    cv.setNumThreads(1)
+    unittest.main()

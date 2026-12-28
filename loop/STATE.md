@@ -1,0 +1,48 @@
+# Accuracy loop
+
+Work on Sight goes in rounds: score, find the most common failure, fix it, score again on
+unseen data, keep the change only when it is better and nothing else is worse, ship to
+`main`. Nothing may depend on the user: no tests, clips, names, calibration or hardware.
+When ideas run out, stop and report the real score.
+
+## Pass marks, two times in a row on unseen tests
+
+| Part | Mark |
+|---|---|
+| Pointing | right object 19 of 20, aim within 3 degrees, never a sideways object |
+| Hands and body | hand found in 98 % of frames, finger count right 95 %, steady fist |
+| Objects | 95 % found and named correctly, small ones included |
+
+## Scores
+
+| Round | Pointing right / wrong / aim (simulator) | Named when target is out of view |
+|---|---|---|
+| finger direction only | 0.26 / 0.27 / 21.9 deg | - |
+| finger mixed with eye line | 0.30 / 0.27 / 16.3 deg | - |
+| arm poses (`posture.py`) | 0.57 / 0.19 / 11.5 deg | 0.03 |
+| poses that reach something are likelier | 0.65 / 0.22 / 11.5 deg | 0.05 |
+
+Objects, 40 indoor COCO photos, found / named: large .97/.93, medium .86/.71, small .60/.47.
+Hands: finger right .91, all four .88; far 35 px hands found .82.
+Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
+count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
+
+## Tests
+
+- `python loop/aim_room.py [trials] [seed] [names]` simulated people, rooms and depth
+  errors. Tune on seeds below 100, judge on new seeds above 100.
+- `python -m unittest`
+
+## Limits known so far
+
+- People themselves miss by about 2.5 degrees or more, see Mayer et al. 2015. With perfect
+  measurements the simulator still names only about 0.67 right, so the choice among
+  neighboring objects matters as much as the aim.
+- One camera cannot always tell an arm toward the camera from one away from it.
+
+## Next
+
+1. Why the choice of object fails with a perfect ray.
+2. Books and speakers named wrongly on shelves; a second opinion for uncertain names.
+3. Hands that are small, end-on or gloved.
+4. Speed tuning on the device, update at start with a way back.

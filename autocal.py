@@ -36,16 +36,16 @@ def monitors():
     return found
 
 
-def window_prior(window, size, foot, screens):
+def window_prior(window, size, side, screens):
     """Screen parameters of the video picture inside its window, or None."""
     x, y, w, h = window
     if min(w, h) < 50 or not screens:
         return None
     # The whole view keeps its proportions, centered in the window. The video is its
-    # upper part, above the row of buttons.
-    scale = min(w / size[0], h / (size[1] + foot))
-    top = y + (h - scale * (size[1] + foot)) / 2
-    middle = np.array([x + w / 2, top + scale * size[1] / 2])
+    # left part, beside the panel.
+    scale = min(w / (size[0] + side), h / size[1])
+    start = x + (w - scale * (size[0] + side)) / 2
+    middle = np.array([start + scale * size[0] / 2, y + h / 2])
     w, h = scale * size[0], scale * size[1]
     for (left, above, wide, high), (across, down) in screens:
         if left <= middle[0] < left + wide and above <= middle[1] < above + high:

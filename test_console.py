@@ -14,7 +14,7 @@ from console import Console
 from people import Gallery
 from runtime import pull
 from scene import Item, Scene
-from test_sight import pose
+from test_sight import control, pose
 from tracking import around, closeup, merge
 
 
@@ -30,7 +30,8 @@ class LiveTests(unittest.TestCase):
             other.frame = self.frame
             self.ui.flags = [True] * 6
             other.flags = self.ui.flags.copy()
-            other.click(cv.EVENT_LBUTTONDOWN, int((i + 0.5) * 640 / 6), 532)
+            other.show(self.frame, [], 0)
+            other.click(cv.EVENT_LBUTTONDOWN, *control(other, k))
             self.ui.key(k)
             self.assertFalse(self.ui.flags[i])
             self.assertEqual(self.ui.flags, other.flags)
@@ -102,14 +103,12 @@ class LiveTests(unittest.TestCase):
             self.frame, [(p, s, (False, True, False, False, False))], {0: q}, 1
         )
         self.assertIs(self.ui.focus, self.box)
-        self.assertTrue(self.frame[250, 250].any())
+        self.assertTrue(pt.contains(self.box.box, self.ui.pointer[1]))
 
     def test_mask(self):
         self.box.mask = np.ones((100, 100), bool)
         self.box.mask[:, 50:] = False
-        pt.ring(self.frame, [248, 250], self.box)
-        self.assertTrue(self.frame[250, 245].any())
-        self.assertFalse(self.frame[250, 260].any())
+        self.assertIs(pt.target([self.box], [200, 250]), self.box)
         self.assertIsNone(pt.target([self.box], [300, 250]))
 
     def test_calibration(self):
@@ -173,10 +172,12 @@ class LiveTests(unittest.TestCase):
 
     def test_button(self):
         self.ui.frame = self.frame
+        self.ui.show(self.frame, [], 0)
+        spot = control(self.ui, "update")
         with patch.object(self.ui.update, "start") as start:
-            self.ui.click(cv.EVENT_LBUTTONDOWN, 580, 60)
+            self.ui.click(cv.EVENT_LBUTTONDOWN, *spot)
             start.assert_not_called()
-            self.ui.click(cv.EVENT_LBUTTONDOWN, 580, 60)
+            self.ui.click(cv.EVENT_LBUTTONDOWN, *spot)
             start.assert_called_once()
 
     def test_update_guard(self):

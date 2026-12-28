@@ -2,11 +2,9 @@
 
 from pathlib import Path
 
-import cv2 as cv
 import numpy as np
 
 from hand3d import chord as ray  # noqa: F401 - shared with the 3D correction
-from overlay import GOLD, INK, MINT, tag
 from vision import angle
 
 HOME = Path.home() / ".local" / "share" / "sight"
@@ -105,102 +103,3 @@ def target(objects, pt, previous=None):
         ),
         default=None,
     )
-
-
-def ring(im, pt, obj=None, uncertainty=None):
-    # Clip the entire glow and circumference to the selected foreground.
-    h, w = im.shape[:2]
-    x, y = map(round, pt)
-    radius = 12 if obj is None else int(np.clip(np.sqrt(area(obj.box)) * 0.095, 9, 42))
-    if uncertainty is not None:
-        radius = int(np.clip(uncertainty * np.hypot(w, h), 8, 42))
-    a, b, c, e = (0, 0, w, h) if obj is None else obj.box
-    l, t = max(0, a, x - radius - 4), max(0, b, y - radius - 4)
-    r, s = min(w, c, x + radius + 5), min(h, e, y + radius + 5)
-    if l >= r or t >= s:
-        return
-    roi = im[t:s, l:r]
-    overlay = roi.copy()
-    center = (x - l, y - t)
-    color = MINT if obj else GOLD
-    cv.circle(overlay, center, radius, color, -1, cv.LINE_AA)
-    cv.addWeighted(overlay, 0.32, roi, 0.68, 0, overlay)
-    for rad, col, width in [
-        (radius, INK, 4),
-        (radius, color, 2),
-        (3, (255, 255, 255), -1),
-    ]:
-        cv.circle(overlay, center, rad, col, width, cv.LINE_AA)
-    if obj is not None and obj.mask is not None:
-        yy, xx = np.mgrid[t:s, l:r]
-        mask = obj.mask[
-            (yy - b) * obj.mask.shape[0] // (e - b),
-            (xx - a) * obj.mask.shape[1] // (c - a),
-        ]
-        roi[mask] = overlay[mask]
-    else:
-        roi[:] = overlay
-    if obj:
-        tag(
-            im, x + radius + 5, y - 12, f"{obj.name} / {region(obj.box, pt)}", MINT, INK
-        )
-
-
-def beam(im, origin, target):
-    # A thin dashed guide joins the projected cone to the actual hit.
-    step = target - origin
-    length = np.linalg.norm(step)
-    if length < 35:
-        return
-    direction = step / length
-    for start in range(18, int(min(length - 16, 2 * max(im.shape))), 18):
-        cv.line(
-            im,
-            tuple(np.int32(origin + direction * start)),
-            tuple(np.int32(origin + direction * (start + 7))),
-            GOLD,
-            1,
-            cv.LINE_AA,
-        )
-
-
-def arrow(im, p, d, target=None, active=True):
-    # Gray while the finger does not reach anything, so it cannot look like a hit.
-    shaft = GOLD if active else (150, 150, 150)
-    if target is not None:
-        # Project the 3-D direction in the calibrated display basis. Limit
-        # foreshortening so head-on shots still have a visible direction.
-        delta = target - p
-        if np.linalg.norm(delta) > 4:
-            d = unit(np.r_[unit(delta) * max(0.72, np.linalg.norm(d[:2])), d[2]])
-    # Perspective projection of a shaft and cone in camera space.
-    u = unit(np.cross(d, [0, 1, 0] if abs(d[1]) < 0.9 else [1, 0, 0]))
-    v = np.cross(d, u)
-    turns = np.arange(16) * np.pi / 8
-    rim = 0.59 * d + 0.099 * (np.outer(np.cos(turns), u) + np.outer(np.sin(turns), v))
-
-    length = (
-        95 if target is None else min(115, max(22, np.linalg.norm(target - p) * 0.67))
-    )
-
-    def project(q):
-        return np.int32(p + length * q[..., :2] / (1 + 0.26 * q[..., 2:]))
-
-    base = project(rim)
-    tip = project(d)
-    start, end = tuple(np.int32(p)), tuple(project(0.62 * d))
-    cv.line(im, start, end, INK, 7, cv.LINE_AA)
-    cv.line(im, start, end, shaft, 4, cv.LINE_AA)
-    hull = cv.convexHull(np.vstack([base, tip]))
-    cv.polylines(im, [hull], True, INK, 3, cv.LINE_AA)
-    for i in np.argsort(-rim[:, 2]):
-        cv.fillConvexPoly(
-            im,
-            np.array([base[i - 1], base[i], tip]),
-            (35, int(165 + 65 * np.cos(turns[i])), 250)
-            if active
-            else (int(150 + 40 * np.cos(turns[i])),) * 3,
-            cv.LINE_AA,
-        )
-    cv.polylines(im, [base], True, INK, 1, cv.LINE_AA)
-    cv.circle(im, tuple(tip), 3, (255, 255, 255) if d[2] < 0 else INK, -1)

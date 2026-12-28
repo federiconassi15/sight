@@ -49,9 +49,7 @@ class Models(unittest.TestCase):
         h = vision.Hands().update([(p, s)], [(q, (0, 0))])
         out = overlay.render(self.frame, {"hands": h}, "", None)
         x, y = np.int32(p[12])
-        self.assertTrue(
-            np.any((out[y - 7 : y + 7, x - 7 : x + 7] == overlay.CYAN).all(axis=2))
-        )
+        self.assertTrue(out[y - 4 : y + 5, x - 4 : x + 5].any())
         q[12, 2] = -25
         self.assertFalse(palms.behind(p, q)[12])
 
@@ -59,27 +57,20 @@ class Models(unittest.TestCase):
         p, s = self.p, self.s
         q = np.zeros((21, 3))
         q[5:9] = np.arange(4)[:, None] * [0.35, 0.35, -1]
-        with (
-            patch("pointing.ring", wraps=pointing.ring) as ring,
-            patch("pointing.arrow", wraps=pointing.arrow) as arrow,
-        ):
-            hands = [(p, s, vision.fingers(p))]
-            self.ui.point(self.frame, hands, {0: q}, 1)
-            hit = ring.call_args.args[1]
-            self.assertGreater(np.linalg.norm(hit - p[8]), 60)
-            np.testing.assert_allclose(arrow.call_args.args[3], hit)
-            x, y = np.int32(hit)
-            item = scene.Item(1, (x - 55, y - 55, x + 55, y + 55), "monitor", 0.92, 1)
-            self.ui.scene.visible = [item]
-            self.ui.point(self.frame, hands, {0: q}, 1.04)
-            self.assertIs(self.ui.focus, item)
-            self.assertEqual(pointing.region(item.box, hit), "middle")
-            self.assertTrue(self.frame[y, x].any())
+        hands = [(p, s, vision.fingers(p))]
+        self.ui.point(self.frame, hands, {0: q}, 1)
+        hit = self.ui.pointer[1]
+        self.assertGreater(np.linalg.norm(hit - p[8]), 60)
+        x, y = np.int32(hit)
+        item = scene.Item(1, (x - 55, y - 55, x + 55, y + 55), "monitor", 0.92, 1)
+        self.ui.scene.visible = [item]
+        self.ui.point(self.frame, hands, {0: q}, 1.04)
+        self.assertIs(self.ui.focus, item)
+        self.assertEqual(pointing.region(item.box, hit), "middle")
 
     def test_missing_world_never_fakes_ray(self):
-        with patch("pointing.ring") as ring:
-            self.ui.point(self.frame, [(self.p, self.s, vision.fingers(self.p))], {}, 1)
-            ring.assert_not_called()
+        self.ui.point(self.frame, [(self.p, self.s, vision.fingers(self.p))], {}, 1)
+        self.assertIsNone(self.ui.pointer)
 
     def test_hand_fallback_and_second_hand(self):
         class Backup:

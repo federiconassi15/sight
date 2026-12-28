@@ -1,6 +1,10 @@
 """OpenCV drawing, shared by live view and offline checks."""
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import cv2 as cv
+import numpy as np
 
 from tracking import SURE
 from vision import distance, gesture, total
@@ -10,6 +14,7 @@ WHITE = (250, 247, 241)
 MINT = (146, 240, 98)
 CYAN = (248, 204, 62)
 GOLD = (57, 181, 255)
+DIM = (172, 160, 150)
 BODY = [
     (0, 1),
     (0, 2),
@@ -52,25 +57,41 @@ def tag(im, x, y, msg, color=INK, fg=WHITE, scale=0.51):
     cv.putText(im, msg, (x + 6, y + h + 5), font, scale, fg, 1, cv.LINE_AA)
 
 
-def skeleton(im, p, s, links, color, hidden=None):
-    points = p.astype(int)
-    for i, j in links:
-        if min(s[i], s[j]) > 0.32:
-            inferred = hidden is not None and (hidden[i] or hidden[j])
-            cv.line(
-                im,
-                tuple(points[i]),
-                tuple(points[j]),
-                CYAN if inferred else color,
-                3 if inferred else 2,
-                cv.LINE_AA,
-            )
-    for k, (pt, score) in enumerate(zip(points, s)):
-        if score > 0.32:
-            cv.circle(im, tuple(pt), 4, INK, -1, cv.LINE_AA)
-            cv.circle(im, tuple(pt), 3, WHITE, -1, cv.LINE_AA)
-            if hidden is not None and hidden[k]:
-                cv.circle(im, tuple(pt), 5, CYAN, 2, cv.LINE_AA)
+@contextmanager
+def blend(im, area, strength):
+    """Draw on a copy of one part of the picture and mix it in when done."""
+    h, w = im.shape[:2]
+    a, b = np.clip(np.floor(area[:2]).astype(int), 0, [w, h])
+    c, d = np.clip(np.ceil(area[2:]).astype(int), 0, [w, h])
+    if a >= c or b >= d:
+        # Nothing is visible. Drawing goes to a scrap picture.
+        yield SimpleNamespace(
+            image=np.zeros((1, 1, 3), np.uint8), move=lambda *_: (0, 0)
+        )
+        return
+    part = im[b:d, a:c]
+    copy = part.copy()
+    yield SimpleNamespace(
+        image=copy, move=lambda x, y: (round(float(x) - a), round(float(y) - b))
+    )
+    cv.addWeighted(copy, strength, part, 1 - strength, 0, part)
+
+
+def skeleton(im, p, s, links, color, strength=1.0):
+    """Thin bones and small joints that leave the person visible."""
+    seen = s > 0.32
+    if not seen.any() or strength <= 0:
+        return
+    area = (*(p[seen].min(0) - 6), *(p[seen].max(0) + 6))
+    with blend(im, area, 0.85 * strength) as part:
+        points = [part.move(*q) for q in np.nan_to_num(p)]
+        lines = [(points[i], points[j]) for i, j in links if seen[i] and seen[j]]
+        for thick, tint in ((4, INK), (2, color)):
+            for u, v in lines:
+                cv.line(part.image, u, v, tint, thick, cv.LINE_AA)
+        for q, on in zip(points, seen):
+            if on:
+                cv.circle(part.image, q, 2, WHITE, -1, cv.LINE_AA)
 
 
 def render(frame, data, status, fps, note=""):
@@ -99,7 +120,7 @@ def render(frame, data, status, fps, note=""):
         behind = hands.behind[i] if i < len(getattr(hands, "behind", [])) else None
         if behind is not None and behind.any():
             hidden = behind if hidden is None else hidden | behind
-        skeleton(im, p, s, HAND, GOLD, hidden)
+        skeleton(im, p, s, HAND, GOLD)
         side = "Hand"
         if wrists:
             nearest = min(wrists, key=lambda item: distance(p[0], item[0]))

@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import numpy as np
 
@@ -123,14 +122,13 @@ class PointingTests(unittest.TestCase):
         xyz[5:9] = np.arange(4)[:, None] * d
         hands.world = {0: xyz}
         im = np.zeros((720, 1280, 3), np.uint8)
-        with patch("pointing.ring") as ring:
-            for index in range(2):
-                if index:
-                    ui.scene.visible = [Item(1, (630, 340, 800, 550), "mug", 0.89, 1)]
-                ui.point(im, hands, hands.world, 40 + index * 0.04)
-            self.assertEqual(ring.call_count, 2)
-            a, b = ring.call_args_list
-            self.assertTrue(np.allclose(a.args[1], b.args[1]))
+        shown = []
+        for index in range(2):
+            if index:
+                ui.scene.visible = [Item(1, (630, 340, 800, 550), "mug", 0.89, 1)]
+            ui.point(im, hands, hands.world, 40 + index * 0.04)
+            shown.append(ui.pointer[1])
+        np.testing.assert_allclose(*shown)
 
     def test_ui_calibration(self):
         ui = Console(SimpleNamespace())

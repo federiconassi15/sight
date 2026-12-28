@@ -65,3 +65,11 @@ class Tests(unittest.TestCase):
         )
         self.assertTrue(out.any())
         self.assertFalse(frame.any())
+
+
+def control(ui, key):
+    """Middle of a control in the side panel."""
+    for (a, b, c, d), name in ui.view.hits:
+        if name == key:
+            return (a + c) // 2, (b + d) // 2
+    raise KeyError(key)

@@ -14,10 +14,11 @@ import digits
 import geometry
 import people
 import pointing as pt
+import posture
 from aim import Aim
-from display import FOOT, LABELS, boxes, panel
+from display import LABELS, UNKNOWN, View, boxes, side_width
 from motion import Motion
-from overlay import CYAN, GOLD, INK, MINT, render, tag
+from overlay import CYAN, GOLD, INK, MINT, tag
 from palms import attach, palm_span
 from runtime import Job, pull
 from scene import Scene, segment
@@ -34,6 +35,10 @@ class Console:
         self.args = args
         self.stats = False
         self.flags = [True] * 4 + [False, False]
+        self.view = View()
+        self.pointer = None
+        self.away = None
+        self.pointed = {}
         self.limit = 0
         self.help = False
         self.pin = None
@@ -120,7 +125,9 @@ class Console:
             _, self.screens = self.monitors.result
             self.monitors.result = None
         self.monitors.start(30, autocal.monitors)
-        layout = autocal.window_prior(window, size, FOOT, self.screens or [])
+        layout = autocal.window_prior(
+            window, size, side_width(size[1]), self.screens or []
+        )
         if layout is not None and (
             self.layout is None or np.abs(layout - self.layout).max() > 0.004
         ):
@@ -180,11 +187,16 @@ class Console:
         _h, w = self.frame.shape[:2]
         if self.aim.samples is not None:
             return
-        if y >= _h:
-            if y >= _h + 30 and y < _h + FOOT:
-                self.key(49 + min(len(LABELS) - 1, ((x + 1) * len(LABELS) - 1) // w))
-            elif x > w - 105:
-                self.key(ord("h"))
+        if x >= w:
+            key = self.view.hit(x, y)
+            if key == "update":
+                if monotonic() < self.confirm:
+                    self.update.start(1, pull)
+                    self.confirm = 0
+                else:
+                    self.confirm = monotonic() + 4
+            elif key is not None:
+                self.key(key)
             return
         if event == cv.EVENT_LBUTTONDOWN and _ and _[0] & cv.EVENT_FLAG_SHIFTKEY:
             if (
@@ -198,24 +210,6 @@ class Console:
             return
         if self.help:
             self.help = False
-            return
-        if event == cv.EVENT_LBUTTONDOWN and w - 124 <= x < w - 6 and 44 <= y <= 77:
-            if monotonic() < self.confirm:
-                self.update.start(1, pull)
-                self.confirm = 0
-            else:
-                self.confirm = monotonic() + 4
-            return
-        if (
-            event == cv.EVENT_LBUTTONDOWN
-            and w - 124 <= x < w - 6
-            and 83 <= y <= 116
-            and self.aim.samples is None
-            and self.flags[3]
-            and self.aim_only
-            and not self.aim.compatible((w, _h))
-        ):
-            self.key(ord("p"))
             return
         if event == cv.EVENT_RBUTTONDOWN:
             self.pin = pt.target(
@@ -443,6 +437,16 @@ class Console:
             if sign == "Middle finger":
                 continue
             pointing = sign == "Pointing"
+            # A held out arm does not stop pointing because one reading differs.
+            uid = self.hand_ids[i] if i < len(self.hand_ids) else None
+            if pointing:
+                self.pointed[uid] = now
+            elif (
+                uid is not None
+                and sign not in ("Open", "Fist", "Thumb")
+                and "Pointing" not in signs
+            ):
+                pointing = now - self.pointed.get(uid, -9) < 0.8
             if (
                 xyz is None
                 and pointing
@@ -541,6 +545,7 @@ class Console:
                 else None
             )
             limb = self.limb(p, size)
+            finger = metric[1] if metric is not None else None
             if metric is not None and limb is not None and not calibrating:
                 reading, current = limb
                 d = depth.fuse(
@@ -590,28 +595,23 @@ class Console:
                     elif self.direct:
                         self.caption = "J returns to 3D pointing"
             else:
-                focus, pos = self.reach(objects, p, metric, limb, size, stamp)
-            if not calibrating and not self.direct:
-                if pos is not None:
-                    if at_screen and (np.any(pos < 0) or np.any(pos >= size)):
-                        self.caption = "Pointing outside the video"
-                    pt.beam(im, p[8], pos)
-                pt.arrow(im, p[8], d, pos, at_screen or pos is not None)
+                focus, pos = self.reach(objects, p, metric, finger, limb, size, stamp)
+            if not calibrating:
+                if (
+                    pos is not None
+                    and at_screen
+                    and (np.any(pos < 0) or np.any(pos >= size))
+                ):
+                    self.caption = "Pointing outside the video"
+                self.pointer = p[8].copy(), pos, d
             if (
                 pos is not None
                 and not calibrating
                 and np.all(pos >= 0)
                 and np.all(pos < size)
-            ):
-                if focus is not None:
-                    self.last_target, self.last_target_time = focus, stamp
-                    self.target_uid = uid
-                pt.ring(
-                    im,
-                    np.clip(pos, [0, 0], size - 1),
-                    focus,
-                    self.aim.uncertainty if at_screen else None,
-                )
+            ) and focus is not None:
+                self.last_target, self.last_target_time = focus, stamp
+                self.target_uid = uid
         elif calibrating or now - self.last_ray > 0.16:
             self.aim.reset()
         if calibrating:
@@ -677,7 +677,7 @@ class Console:
             return None
         return old[1], arm
 
-    def reach(self, objects, p, metric, limb, size, stamp):
+    def reach(self, objects, p, metric, finger, limb, size, stamp):
         """Follow the finger through the depth map until it touches something."""
         self.aim.reset()
         focus = pos = None
@@ -702,30 +702,37 @@ class Console:
                 # Between two maps the hand itself tells how much closer it came.
                 z *= np.clip(metric[0][2] / self.reference, 0.7, 1.4)
             tip = metric[0] * (z / metric[0][2])
-            spots, _ = depth.land(
-                room,
-                tip,
-                depth.bundle(metric[1]),
-                size,
-                self.lens.params,
+            aim, weights = metric[1], None
+            tips, rays = tip, depth.bundle(aim)
+            guess = limb and posture.poses(
+                limb[1], limb[0], p[8], finger, size, self.lens.params
             )
+            if guess:
+                # Every arm pose that fits what is seen has its own say.
+                tips, rays, weights = guess
+                aim = posture.middle(rays, weights)
+            elif limb is not None:
+                aim = depth.sightline(aim, *limb, tip, size, self.lens.params)
+                rays = depth.bundle(aim)
+            spots, _ = depth.land(room, tips, rays, size, self.lens.params)
             ahead = [
                 o
                 for o in objects
                 if not any(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17))
             ]
-            focus, pos = self.reacher.update(stamp, ahead, spots, size)
+            focus, pos = self.reacher.update(stamp, ahead, spots, size, weights)
             if focus is not None:
                 x, y, r, b = focus.box
                 pos = np.clip(pos, [x, y], [r - 1, b - 1])
                 away = depth.distance(room, focus, size)
                 self.caption = f"{focus.name}   {away:.1f} m from camera"
+                self.away = away
             elif pos is not None:
-                self.caption = "Pointing here   No known object"
-            elif metric[1][2] > 0.1:
-                self.caption = "Pointing past the edge of the picture"
+                self.caption = "Nothing I know is there"
+            elif aim[2] > 0.1:
+                self.caption = "Past the edge of the picture"
             else:
-                self.caption = "Not pointing at anything in view"
+                self.caption = "Nothing in view that way"
         return focus, pos
 
     def survey(self, frame, hands):
@@ -803,14 +810,14 @@ class Console:
             view = frame.copy()
             tag(view, 10, 140, tip)
             tag(view, 10, 170, self.input_text + "_", INK, MINT)
-            return panel(view, self.flags, "Typing   Enter saves, Esc cancels", False)
+            return self.show(view, ["Typing", "Enter saves, Esc cancels"], now)
         self.arm_poses = (
             data.get("body", [])
             if abs(data.get("body_stamp", now) - data.get("hand_stamp", now)) < 0.125
             else []
         )
         if self.lens.active:
-            return panel(frame, self.flags, self.message, False)
+            return self.show(frame.copy(), [self.message], now)
         self.caption = ""
         data = dict(data)
         world = getattr(data.get("hands"), "world", {})
@@ -847,7 +854,7 @@ class Console:
                 and now - self.changed < 1.6
             ):
                 info = self.message
-            return panel(im, self.flags, info, False)
+            return self.show(im, info.split("   "), now)
 
         items = self.scene.update(data.get("objects", []), stamp)
         when, instances = getattr(self.args, "instances", (0, []))
@@ -860,54 +867,57 @@ class Console:
                 if mask is not None:
                     o.mask = mask
                     o.scanned = when
-        data["objects"] = []
-        im = render(frame, data, "", fps)
+        im = frame.copy()
         hands = data.get("hands", [])
+        self.pointer = self.away = None
         if self.flags[5]:
             self.motion.update(frame, now)
             self.motion.draw(im)
         self.survey(frame, hands)
         self.point(im, hands, world, now)
         self.analyze(im, frame, now)
-        boxes(
-            im,
-            items,
-            self.focus,
-            self.limit,
-            self.aiming or self.aim.samples is not None,
-        )
-        _h, w = im.shape[:2]
-        updating = self.update.busy
-        cv.rectangle(im, (w - 124, 44), (w - 6, 77), INK, -1)
-        cv.rectangle(im, (w - 124, 44), (w - 6, 77), GOLD, 1)
-        tag(
-            im,
-            w - 116,
-            49,
-            "WAIT..." if updating else ("CONFIRM" if now < self.confirm else "UPDATE"),
-            INK,
-            GOLD,
-            0.55,
-        )
-        for i, job in enumerate(
-            [
-                self.identity,
-                self.mask,
-                self.update,
-                self.range,
-            ]
-        ):
-            if job.error and (job is not self.identity or self.flags[4]):
-                tag(im, 130, 80 + 25 * i, job.error, INK, GOLD)
+        self.view.people(im, data, self.flags, now)
+        if self.limit and not self.aiming and self.focus is None:
+            boxes(im, items, self.limit)
+        self.view.pointer(im, self.pointer, self.focus, now)
         if self.note != self.message:
             self.changed = now
             self.note = self.message
-        info = self.message if self.message and now - self.changed < 4 else self.caption
-        if "ERROR" in status or self.stats:
-            info = status
-        return panel(
-            im,
-            self.flags,
-            info or status,
-            2 if self.help and self.second_help else self.help,
-        )
+        lines = []
+        if self.message and now - self.changed < 4:
+            lines += self.message.split("   ")
+        for job in (self.identity, self.mask, self.update, self.range):
+            if job.error and (job is not self.identity or self.flags[4]):
+                lines.append(job.error)
+        loud = bool(lines) or "ERROR" in status
+        if self.stats or "ERROR" in status:
+            # Technical details only on request or when something is broken.
+            lines += status.split("   ")
+        return self.show(im, lines, now, hands, data.get("body"), fps, loud)
+
+    def show(self, im, lines, now, hands=(), body=None, fps=None, loud=True):
+        """Put the picture and the panel together."""
+        focus, pointer = self.focus, self.pointer
+        title = None
+        if focus is not None:
+            title = focus.name
+        elif pointer is not None and pointer[1] is not None:
+            title = UNKNOWN
+        state = {
+            "fps": fps,
+            "title": title,
+            "hint": ("" if focus is not None else self.caption)
+            if self.aiming
+            else "Point at something",
+            "away": self.away and round(float(self.away), 1),
+            "hands": self.view.fingers(hands, body, now),
+            "lines": [line for line in lines if line],
+            "loud": loud,
+            "update": "Updating..."
+            if self.update.busy
+            else "Click again"
+            if now < self.confirm
+            else "Update",
+        }
+        page = 2 if self.help and self.second_help else int(self.help)
+        return self.view.compose(im, self.flags, state, now, page)
