@@ -6,7 +6,7 @@ import cv2 as cv
 import numpy as np
 
 from overlay import render
-from sight import Worker, main
+from sight import Worker, main, show
 from vision import Hands, fingers, pose_adapter, total
 
 
@@ -61,6 +61,17 @@ class Tests(unittest.TestCase):
         ):
             main(SimpleNamespace(check=None))
         self.assertTrue(window.call_args.args[1] & cv.WINDOW_GUI_NORMAL)
+
+    def test_window_has_the_proportions_of_the_picture(self):
+        with (
+            patch("sight.cv.imshow"),
+            patch("sight.cv.resizeWindow") as resize,
+        ):
+            shape = show(np.zeros((720, 1600, 3), np.uint8), None)
+            resize.assert_called_once_with("Sight", 1120, 504)
+            shape = show(np.zeros((720, 1600, 3), np.uint8), shape)
+            shape = show(np.zeros((720, 1280, 3), np.uint8), shape, False)
+            resize.assert_called_once()
 
     def test_draw(self):
         frame = np.zeros((480, 640, 3), np.uint8)

@@ -111,6 +111,14 @@ class Worker(threading.Thread):
             self.latest = (0, [], "ERROR - see terminal")
 
 
+def show(im, before, resize=True):
+    """Put a picture into the window, and give both the same proportions."""
+    cv.imshow("Sight", im)
+    if resize and im.shape != before:
+        cv.resizeWindow("Sight", 1120, round(1120 * im.shape[0] / im.shape[1]))
+    return im.shape
+
+
 def main(args):
     cv.setNumThreads(1)
     if args.check:
@@ -151,6 +159,7 @@ def main(args):
     motion_until = 0
     full = restart = False
     waiting = False
+    shape = None
     try:
         while True:
             now = monotonic()
@@ -237,7 +246,7 @@ def main(args):
                     im = ui.draw(
                         frame, data, "   ".join(status), fps, object_stamp, now
                     )
-                    cv.imshow("Sight", im)
+                    shape = show(im, shape, not full)
                     if now >= ui.next_layout:
                         ui.locate(
                             cv.getWindowImageRect("Sight"), frame.shape[1::-1], now
@@ -245,7 +254,7 @@ def main(args):
             elif not waiting:
                 ui.frame = None
                 waiting = True
-                im = np.zeros((720, 1280, 3), np.uint8)
+                im = np.zeros(shape or (720, 1600, 3), np.uint8)
                 tag(
                     im,
                     40,
@@ -253,7 +262,7 @@ def main(args):
                     "Waiting for camera   /   reconnecting   /   Q to quit",
                     scale=0.9,
                 )
-                cv.imshow("Sight", im)
+                shape = show(im, shape, not full)
             if ui.update.result:
                 _, ui.message = ui.update.result
                 ui.update.result = None
