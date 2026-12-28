@@ -8,7 +8,15 @@ from pathlib import Path
 
 import numpy as np
 
-from acceleration import CACHE, SHAPES, Engine, build, engine_path, input_shape
+from acceleration import (
+    CACHE,
+    SHAPES,
+    Engine,
+    build,
+    engine_path,
+    input_shape,
+    usable_path,
+)
 
 
 def prune(model, outputs):
@@ -171,11 +179,17 @@ def prepare():
             "on this GPU. First build may take several minutes.",
             flush=True,
         )
-        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
-            path = str(Path(tmp) / "model.onnx")
-            subprocess.run(cmd + ["export", key, path], check=True)
-            subprocess.run(cmd + ["build", key, path], check=True)
-            subprocess.run(cmd + ["verify", key], check=True)
+        try:
+            with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+                path = str(Path(tmp) / "model.onnx")
+                subprocess.run(cmd + ["export", key, path], check=True)
+                subprocess.run(cmd + ["build", key, path], check=True)
+                subprocess.run(cmd + ["verify", key], check=True)
+        except (subprocess.CalledProcessError, OSError):
+            target.unlink(missing_ok=True)
+            if not usable_path(key).exists():
+                raise
+            print("Keeping the earlier engine for", key, flush=True)
 
 
 def pixel_input(model):

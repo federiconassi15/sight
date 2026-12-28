@@ -18,7 +18,7 @@ import vision
 from console import Console
 from extras import World
 from palms import Palms, arm_view, palm_span, same_hand
-from scene import Item
+from scene import Item, Scene
 from test_sight import pose
 from tracking import Objects
 from vision import HandFrames
@@ -171,6 +171,39 @@ class WordTests(unittest.TestCase):
         self.assertEqual([r[1] for r in found(frame)], ["shelf", "cup"])
         found.last, found.key = 0, None
         self.assertEqual([r[1] for r in found(255 - frame)], ["shelf"])
+
+
+class NameTests(unittest.TestCase):
+    def test_similar_words_do_not_take_turns(self):
+        scene = Scene()
+        box, seen = (100, 100, 200, 200), []
+        for i in range(24):
+            word = "radio" if i % 2 else "stereo"
+            seen.append(scene.update([(box, word, 0.6)], 1 + i / 10)[0].label)
+        self.assertEqual(set(seen), {"stereo"})
+        for i in range(12):
+            item = scene.update([(box, "radio", 0.8)], 4 + i / 10)[0]
+        self.assertEqual(item.label, "radio")
+
+    def test_failed_rebuild_keeps_the_earlier_engine(self):
+        import subprocess
+
+        import prepare_gpu
+
+        with tempfile.TemporaryDirectory() as folder:
+            new, old = Path(folder) / "new.engine", Path(folder) / "old.engine"
+            failed = subprocess.CalledProcessError(1, "build")
+            with (
+                patch.object(prepare_gpu, "CACHE", Path(folder)),
+                patch.object(prepare_gpu, "SHAPES", {"objects-512": (512, 512)}),
+                patch.object(prepare_gpu, "engine_path", return_value=new),
+                patch.object(prepare_gpu, "usable_path", return_value=old),
+                patch.object(prepare_gpu.subprocess, "run", side_effect=failed),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    prepare_gpu.prepare()
+                old.touch()
+                prepare_gpu.prepare()
 
 
 class AutoTests(unittest.TestCase):

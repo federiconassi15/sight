@@ -44,7 +44,7 @@ class Item:
     label: str
     score: float
     seen: float
-    votes: deque = field(default_factory=lambda: deque(maxlen=6))
+    votes: deque = field(default_factory=lambda: deque(maxlen=20))
     mask: object = None
     scanned: float = -100
     velocity: object = None
@@ -159,9 +159,12 @@ class Scene:
 
             o.votes.append((label, score))
             votes = defaultdict(float)
-            for word, conf in o.votes:
-                votes[word] += conf**2
+            for age, (word, conf) in enumerate(reversed(o.votes)):
+                votes[word] += conf**2 * 0.88**age
             winner = max(votes, key=votes.get)
+            # Similar words take turns for some things. Change only with a clear lead.
+            if votes[winner] < 1.3 * votes.get(o.label, 0):
+                winner = o.label
             o.label = winner
             o.score = max(v for k, v in o.votes if k == winner)
             self.visible.append(o)

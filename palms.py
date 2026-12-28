@@ -145,6 +145,7 @@ class Palms:
         self.tile = 0
         self.next_tile = 0
         self.turn = 0
+        self.next_arm = 0
 
     def detect(self, frame, least=0.55):
         h, w = frame.shape[:2]
@@ -254,7 +255,7 @@ class Palms:
             )
         # Far hands are too small for the whole picture. The body shows where to zoom.
         lost = [arm for arm in arms if not any(attach(p, [arm]) for p, *_ in results)]
-        if lost and len(results) < 2:
+        if lost and len(results) < 2 and (self.good or now >= self.next_arm):
             self.turn += 1
             arm = lost[self.turn % len(lost)]
             # First where a hand was a moment ago, otherwise the arms take turns.
@@ -267,9 +268,13 @@ class Palms:
                 seeds = [q + [a, b] for q in self.detect(frame[b:d, a:c], 0.12)]
                 seeds = [q for q in seeds if np.linalg.norm(q[0] - arm[0]) < hand]
                 count = len(results)
-                estimate(seeds[:1] or [rough], True, 0.6, VIEWS)
+                views = VIEWS if seeds else VIEWS[:2]
+                estimate(seeds[:1] or [rough], True, 0.6, views)
                 if len(results) == count and seeds:
                     self.coast(seeds[0], arm, now, results)
+                if len(results) == count:
+                    # Hidden hands need no search on every frame.
+                    self.next_arm = now + 0.09
         # A small hand may cover only a few cells of the full-frame detector.
         # Alternate overlapping tiles while looking for an absent second hand.
         if len(results) < 2 and now >= self.next_tile and max(frame.shape[:2]) >= 600:
