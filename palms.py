@@ -8,6 +8,15 @@ import numpy as np
 from extras import PALM, Runner
 
 
+def palm_span(p):
+    """Palm size in pixels that survives a hand pointing toward the camera."""
+    return max(
+        np.linalg.norm(p[9] - p[0]),
+        np.linalg.norm(p[5] - p[17]),
+        np.linalg.norm(p[17] - p[0]),
+    )
+
+
 def anchors():
     grids = []
     for n, count in ((24, 2), (12, 6)):
@@ -65,11 +74,17 @@ class Palms:
         def estimate(points, initial):
             for seed in points:
                 xyz = world(frame, seed, initial)
+                if xyz is not None and initial and world.confidence < 0.9:
+                    # A second crop centered on the new joints settles weak starts.
+                    first = xyz, world.refined, world.confidence, world.label
+                    xyz = world(frame, world.refined)
+                    if xyz is None or world.confidence < first[2]:
+                        xyz, world.refined, world.confidence, world.label = first
                 if xyz is None or world.confidence < 0.74:
                     continue
                 p = world.refined
-                span = np.linalg.norm(p[9] - p[0])
-                if span < 10 or np.max(np.linalg.norm(p - p[0], axis=1)) > 4.5 * span:
+                span = palm_span(p)
+                if span < 10 or np.max(np.linalg.norm(p - p[0], axis=1)) > 5.5 * span:
                     continue
                 if any(
                     np.linalg.norm(p[0] - old[0]) < span * 0.42 for old, *_ in results
@@ -88,7 +103,7 @@ class Palms:
                     a
                     for a in fresh
                     if not any(
-                        np.linalg.norm(a[0] - p[0]) < 0.52 * np.linalg.norm(p[0] - p[9])
+                        np.linalg.norm(a[0] - p[0]) < 0.52 * palm_span(p)
                         for p, *_ in results
                     )
                 ],
@@ -109,8 +124,7 @@ class Palms:
                     a + [left, top]
                     for a in seeds
                     if not any(
-                        np.linalg.norm(a[0] + [left, top] - p[0])
-                        < 0.52 * np.linalg.norm(p[0] - p[9])
+                        np.linalg.norm(a[0] + [left, top] - p[0]) < 0.52 * palm_span(p)
                         for p, *_ in results
                     )
                 ],

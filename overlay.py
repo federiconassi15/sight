@@ -2,6 +2,7 @@
 
 import cv2 as cv
 
+from tracking import SURE
 from vision import distance, gesture, total
 
 INK = (28, 23, 19)
@@ -75,6 +76,8 @@ def skeleton(im, p, s, links, color, hidden=None):
 def render(frame, data, status, fps, note=""):
     im = frame.copy()
     for (x, y, r, b), label, score in data.get("objects", []):
+        if score is not None and score < SURE:
+            continue
         cv.rectangle(im, (x, y), (r, b), MINT, 2)
         tag(
             im,

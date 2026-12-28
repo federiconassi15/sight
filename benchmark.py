@@ -14,7 +14,7 @@ import digits
 import vision
 from console import Console
 from extras import HAND, ROOT, World, lite
-from tracking import overlap
+from tracking import SURE, overlap
 
 
 def compare(found, truth):
@@ -145,7 +145,7 @@ def main(args):
         else:
             model.key = None
             model.previous = []
-            model.predict.next = 0
+            model.predict.retry = 0
         return model(frame)
 
     ui = Console(args)
@@ -214,7 +214,9 @@ def main(args):
                 if ui.aim.compatible(size) and ui.aim.cursor is not None:
                     miss.append(np.linalg.norm(ui.aim.cursor * size - row["aim"]))
         if "objects" in row:
-            boxes += compare(infer("objects", frame), row["objects"])
+            boxes += compare(
+                [v for v in infer("objects", frame) if v[2] >= SURE], row["objects"]
+            )
     print(f"RTMPose counts {rtm}/{total}, fused {fused}/{total}")
     if per_digit[0, 1]:
         print(

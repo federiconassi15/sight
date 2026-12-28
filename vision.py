@@ -6,7 +6,7 @@ import numpy as np
 
 import acceleration as gpu
 import digits
-from tracking import Objects, TrackedPose
+from tracking import Objects, SteadyBody, TrackedPose
 
 
 def distance(a, b):
@@ -71,6 +71,10 @@ def fused(bits, q, label):
         elif angles[j] < 98 or reach < 0.59:
             out[j] = False
     spread = distance(q[4], q[5]) / palm
+    # How far the thumb tip lies outside the index knuckle, in palm widths. A thumb
+    # folded over the palm is on the other side even when the joints look straight.
+    across = q[5] - q[17]
+    outside = np.dot(q[4] - q[5], across) / max(1e-9, np.dot(across, across))
     if angles[0] < 113 or spread < 0.36:
         out[0] = False
     elif angles[0] > 151 and spread > 0.64:
@@ -100,7 +104,24 @@ def fused(bits, q, label):
             out[1:] = [True, False, False, False]
         if kind == 6 and min(angles[1:3]) > 120 and max(angles[3:]) < 120:
             out[1:] = [True, True, False, False]
+    if angles[0] > 135:
+        if outside > (0.12 if sum(out[1:]) >= 3 else 0.35):
+            out[0] = True
+        elif outside < -0.25:
+            out[0] = False
     return tuple(out)
+
+
+def name_sign(bits, lone):
+    """A lone raised finger must not contradict fingers that were counted open."""
+    if bits is not None and (
+        lone == "Pointing"
+        and any(bits[2:])
+        or lone == "Middle finger"
+        and (bits[1] or any(bits[3:]))
+    ):
+        lone = ""
+    return lone or gesture(bits)
 
 
 def single_digit(p, s, xyz=None):
@@ -164,23 +185,46 @@ def distinct(poses):
     return kept
 
 
+class Backoff:
+    """Retry a failed optional model after 2 s, doubling to at most a minute."""
+
+    def __init__(self):
+        self.until = 0
+        self.delay = 2
+
+    @property
+    def active(self):
+        return monotonic() < self.until
+
+    def fail(self, name, exc):
+        print(f"{name} failed, retrying in {self.delay} s:", exc, flush=True)
+        self.until = monotonic() + self.delay
+        self.delay = min(60, self.delay * 2)
+
+
 class HandPipeline:
     def __init__(self, predict, accelerated):
         self.predict = predict
         self.tracker = Hands()
         self.accelerated = accelerated
         self.model = None
-        self.disabled = False
         self.palms = None
-        self.palm_disabled = False
+        self.pause = Backoff()
+        self.palm_pause = Backoff()
         self.retry = 0
+        self.pair = -10.0
+        self.recovered = False
 
     def __call__(self, frame):
         from extras import PALM, ROOT, World
-        from palms import Palms
+        from palms import Palms, palm_span
 
         fresh = []
-        if not self.palm_disabled and not self.disabled and (ROOT / PALM).is_file():
+        if (
+            not self.palm_pause.active
+            and not self.pause.active
+            and (ROOT / PALM).is_file()
+        ):
             try:
                 if self.model is None:
                     self.model = World(self.accelerated)
@@ -188,33 +232,36 @@ class HandPipeline:
                     self.palms = Palms(self.accelerated)
                 fresh = self.palms.run(frame, self.model)
             except Exception as exc:  # noqa: BLE001 - keep the independent RTM fallback
-                print("Palm model unavailable", exc, flush=True)
-                self.palm_disabled = True
+                self.palm_pause.fail("Palm model", exc)
         poses = []
-        # Keep searching even if one palm is already tracked. An RTM recovery
-        # seeds the next landmark crop, without changing the existing palm.
+        # The slower RTM search recovers hands the palm model misses. Follow a hand it
+        # already found, search often just after losing one and rarely otherwise.
         now = monotonic()
-        if len(fresh) < 2 and (not fresh or now >= self.retry):
-            self.retry = now + 0.26
+        if len(fresh) == 2:
+            self.pair = now
+        if len(fresh) < 2 and (now >= self.retry or self.recovered and not fresh):
+            self.retry = now + (0.26 if not fresh or now - self.pair < 1 else 1.2)
             poses = distinct(self.predict(frame))
             poses = [
                 (p, s)
                 for p, s in poses
                 if not any(
-                    distance(p[0], a[0])
-                    < 0.65 * max(distance(p[0], p[9]), distance(a[0], a[9]))
+                    distance(p[0], a[0]) < 0.65 * max(palm_span(p), palm_span(a))
                     for a, *_ in fresh
                 )
             ][: 2 - len(fresh)]
         else:
             self.predict.gray = None
             self.predict.poses = []
+        self.recovered = bool(poses)
+        if len(fresh) + len(poses) == 2:
+            self.pair = now
         refinements = []
         measured = [s for _, s in poses]
         for index, (p, s) in enumerate(poses):
             xyz = None
             label = (0, 0.0)
-            if not self.disabled and np.mean(s) > 0.32:
+            if not self.pause.active and np.mean(s) > 0.32:
                 try:
                     if self.model is None:
                         self.model = World(self.accelerated)
@@ -225,8 +272,7 @@ class HandPipeline:
                             p, s, self.model.refined, self.model.confidence
                         )
                 except Exception as exc:  # noqa: BLE001 - keep basic tracking if optional model fails
-                    print("3D hands unavailable:", exc, flush=True)
-                    self.disabled = True
+                    self.pause.fail("3D hand model", exc)
             refinements.append((xyz, label))
         if self.palms is not None:
             self.palms.last.extend(p for p, s in poses if min(s[0], s[9]) > 0.35)
@@ -292,10 +338,13 @@ class Hands:
             if refinements:
                 xyz, label = refinements[i]
                 if xyz is not None and np.isfinite(xyz).all():
-                    from palms import behind
+                    from palms import behind, palm_span
 
                     xyz = track.smooth(xyz, visible, now)
                     result.behind[-1] = behind(p, xyz)
+                    # Image angles are meaningless on a foreshortened palm.
+                    if distance(p[0], p[9]) < 0.72 * palm_span(p) and bits is not None:
+                        bits = fingers(xyz * 1000)
                     prob, valid = digits.scores(xyz, self.profile)
                     supported = valid & (abs(prob - 0.5) > 0.40)
                     if measured is None:
@@ -320,7 +369,8 @@ class Hands:
                             elif not valid[j]:
                                 vote[j] = bits[j]
                             elif (
-                                confidence[j] > 0.4
+                                j != 0
+                                and confidence[j] > 0.4
                                 and vote[j] != bits[j]
                                 and abs(prob[j] - 0.5) > 0.48
                             ):
@@ -345,8 +395,8 @@ class Hands:
             history.append(bits)
             if bits is not None and len(history) == 3 and None not in history:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
-            sign = single_digit(p, s, result.world.get(len(result)))
-            result.signs.append(sign or gesture(bits))
+            lone = single_digit(p, s, result.world.get(len(result)))
+            result.signs.append(name_sign(bits, lone))
             result.append((p, s, bits))
             result.ids.append(track.uid)
             result.confidence.append(confidence)
@@ -405,7 +455,7 @@ def load(kind, args):
     if accelerated:
         predict = pose_adapter(gpu.pose_models(kind), 3 if kind == "body" else 2)
         if kind == "body":
-            return predict
+            return SteadyBody(predict)
         return HandPipeline(predict, True)
     import onnxruntime as ort
 
@@ -425,6 +475,6 @@ def load(kind, args):
                 path, opts, providers=["CPUExecutionProvider"]
             )
     if kind == "body":
-        return pose_adapter(model, 3)
+        return SteadyBody(pose_adapter(model, 3))
     predict = pose_adapter(model, 2)
     return HandPipeline(predict, False)

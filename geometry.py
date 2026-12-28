@@ -79,6 +79,95 @@ def screen_ray(p, d, size, screen, lens=None):
     )
 
 
+# Screen center x, y, z in camera meters, width, height, pitch, yaw, ray bias x, y.
+# The camera sits on top of a 53 x 30 cm monitor unless U supplies measurements.
+SCREEN = np.array([0.0, 0.165, 0.0, 0.53, 0.30, 0.0, 0.0, 0.0, 0.0])
+SPREAD = np.array([0.12, 0.12, 0.08, 0.12, 0.08, 0.2, 0.2, 0.25, 0.25])
+
+
+def screen_prior(settings=None):
+    prior = SCREEN.copy()
+    if settings is not None:
+        width, height, right, down = np.asarray(settings[:4], float) / 1000
+        prior[:5] = [right, -down, 0.0, width, height]
+    return prior
+
+
+def intrinsics(size, lens=None):
+    if lens is not None and np.array_equal(lens[2], size):
+        return np.diag(lens[0])[:2].astype(float), lens[0][:2, 2].astype(float)
+    return np.full(2, float(max(size))), 0.5 * np.asarray(size, float)
+
+
+def metric_ray(p, xyz, d, size, lens=None):
+    """Fingertip in camera meters and the ray corrected for off-axis viewing.
+
+    Comparing image joints with metric joints gives distance even when the palm is
+    foreshortened. The landmark model only sees a crop, so its directions are
+    relative to the line of sight through the hand rather than the camera axis.
+    """
+    focal, center = intrinsics(size, lens)
+    ids = [0, 1, 5, 6, 7, 8, 9, 13, 17]
+    a = (p[ids] - p[ids].mean(0)) / focal
+    b = xyz[ids] - xyz[ids].mean(0)
+    power = float((b[:, :2] ** 2).sum())
+    inverse = float((a * b[:, :2]).sum()) / power if power > 1e-6 else 0.0
+    if not 0.5 < inverse < 9.0:
+        return None
+    middle = (p[ids].mean(0) - center) / focal
+    view = np.r_[middle, 1.0] / np.sqrt(1 + middle @ middle)
+    axis = np.array([-view[1], view[0], 0.0])
+    turned = np.cross(axis, d)
+    ray = d + turned + np.cross(axis, turned) / (1 + view[2])
+    depth = max(0.1, 1 / inverse + b[5, 2])
+    return np.r_[(p[8] - center) / focal * depth, depth], ray
+
+
+def cast(screen, tips, rays):
+    """Intersect rays with the screen plane. Returns video fractions."""
+    tips, rays = np.atleast_2d(tips), np.atleast_2d(rays)
+    x, y, z, width, height, pitch, yaw, bias_x, bias_y = screen
+    cp, sp, cy, sy = np.cos(pitch), np.sin(pitch), np.cos(yaw), np.sin(yaw)
+    right = -np.array([cy, 0.0, -sy])
+    down = np.array([sy * sp, cp, cy * sp])
+    normal = np.array([sy * cp, -sp, cy * cp])
+    rays = rays + np.cross([bias_x, bias_y, 0.0], rays)
+    toward = np.minimum(rays @ normal, -0.2)
+    center = np.array([x, y, z])
+    hit = tips + rays * (((center - tips) @ normal) / toward)[:, None] - center
+    return 0.5 + np.column_stack([hit @ right / width, hit @ down / height])
+
+
+def fit_screen(tips, rays, targets, prior):
+    """Levenberg-Marquardt fit of the screen plane, held near plausible geometry."""
+
+    def cost(v):
+        error = (cast(v, tips, rays) - targets).ravel() / 0.03
+        return np.r_[error, (v - prior) / SPREAD]
+
+    best = prior.copy()
+    residual = cost(best)
+    damping = 1e-2
+    for _ in range(40):
+        jac = np.column_stack(
+            [(cost(best + 1e-5 * e) - residual) / 1e-5 for e in np.eye(9)]
+        )
+        normal = jac.T @ jac
+        step = np.linalg.solve(
+            normal + damping * np.diag(np.diag(normal)), -jac.T @ residual
+        )
+        trial = best + step
+        fresh = cost(trial) if trial[3:5].min() > 0.05 else np.array([np.inf])
+        if fresh @ fresh < residual @ residual:
+            gain = residual @ residual - fresh @ fresh
+            best, residual, damping = trial, fresh, damping * 0.3
+            if gain < 1e-6:
+                break
+        else:
+            damping *= 5
+    return best
+
+
 class Lens:
     """Collect ten distinct views of a planar board. Only store coefficients."""
 

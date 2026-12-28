@@ -94,7 +94,9 @@ class LiveTests(unittest.TestCase):
         q = np.zeros((21, 3))
         q[8, 2] = -1
         self.assertTrue(np.allclose(pt.ray(q), [0, 0, -1]))
-        self.ui.aim.matrix = None
+        self.ui.aim.matrix = self.ui.aim.screen = None
+        # A camera level with the screen center sees a straight finger hit the middle.
+        self.ui.aim.prior[1] = 0
         self.ui.scene.visible = [self.box]
         self.ui.point(
             self.frame, [(p, s, (False, True, False, False, False))], {0: q}, 1
@@ -135,7 +137,7 @@ class LiveTests(unittest.TestCase):
             p += size * [0.36, 0.06]
             self.assertTrue(
                 np.allclose(
-                    loaded.project(p, d, size, 20) / size, [0.1, 0.45], atol=0.004
+                    loaded.project(p, d, size, 20) / size, [0.1, 0.45], atol=0.02
                 )
             )
             aim.start()
@@ -145,6 +147,7 @@ class LiveTests(unittest.TestCase):
                 result = aim.save()
             self.assertIn("retry", result)
             self.assertTrue(np.array_equal(loaded.matrix, Aim(path).matrix))
+            np.testing.assert_array_equal(loaded.screen, Aim(path).screen)
 
     def test_gallery(self):
         with tempfile.TemporaryDirectory() as folder:

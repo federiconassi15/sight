@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import cv2 as cv
 import numpy as np
 
-from tracking import overlap
+from tracking import SURE, overlap
 
 
 def segment(frame, box):
@@ -46,12 +46,23 @@ class Item:
     votes: deque = field(default_factory=lambda: deque(maxlen=6))
     mask: object = None
     scanned: float = -100
+    velocity: object = None
+
+    def predicted(self, stamp):
+        """Box moved along its recent path, never by more than half its size."""
+        if self.velocity is None or stamp <= self.seen:
+            return self.box
+        x, y, r, b = self.box
+        reach = np.array([r - x, b - y]) * 0.5
+        step = np.clip(self.velocity * (stamp - self.seen), -reach, reach)
+        dx, dy = np.rint(step).astype(int)
+        return (int(x + dx), int(y + dy), int(r + dx), int(b + dy))
 
     @property
     def name(self):
         if self.label.lower() in {"gadget", "device", "thing", "object", "equipment"}:
             return "unidentified"
-        if self.score < 0.47 or (
+        if self.score < 0.40 or (
             self.label.lower() in {"boxing glove", "firecracker"} and self.score < 0.78
         ):
             return "uncertain"
@@ -75,28 +86,71 @@ class Scene:
         self.last = None
         self.visible = []
 
+    def match(self, rows, stamp):
+        """Pair boxes and tracks best first, so neighbours cannot steal an ID."""
+        pairs = []
+        for i, (box, label, score) in enumerate(rows):
+            size = np.array([box[2] - box[0], box[3] - box[1]], float)
+            center = np.array([box[0] + box[2], box[1] + box[3]]) / 2
+            for o in self.tracks:
+                if not 0 <= stamp - o.seen < 0.7:
+                    continue
+                guess = o.predicted(stamp)
+                iou = max(overlap(guess, box), overlap(o.box, box))
+                same = label == o.label
+                quality = iou + 0.15 * same
+                if iou <= (0.2 if same else 0.34):
+                    # A quick move can leave no overlap. Accept a near twin instead.
+                    old = np.array([guess[2] - guess[0], guess[3] - guess[1]], float)
+                    offset = (
+                        center
+                        - np.array([guess[0] + guess[2], guess[1] + guess[3]]) / 2
+                    )
+                    if (
+                        not same
+                        or np.any(np.abs(offset) > 0.8 * np.maximum(size, old))
+                        or np.max(np.abs(np.log(size / np.maximum(old, 1)))) > 0.35
+                    ):
+                        continue
+                    quality = 0.1
+                pairs.append((quality, i, o))
+        matches, taken = {}, set()
+        for _, i, o in sorted(pairs, key=lambda v: -v[0]):
+            if i not in matches and o.id not in taken:
+                matches[i] = o
+                taken.add(o.id)
+        return matches
+
     def update(self, rows, stamp):
         if stamp == self.last:
             return self.visible
         self.last = stamp
-        available = self.tracks.copy()
+        rows = [r for r in rows if r[0][2] > r[0][0] and r[0][3] > r[0][1]]
+        matches = self.match(rows, stamp)
+        matched = {o.id for o in matches.values()}
+        available = [o for o in self.tracks if o.id not in matched]
         self.visible = []
-        for box, label, score in rows:
-            if box[2] <= box[0] or box[3] <= box[1]:
+        for i, (box, label, score) in enumerate(rows):
+            o = matches.get(i)
+            if o is None and score < SURE:
                 continue
-            old = max(available, key=lambda o: overlap(o.box, box), default=None)
-            if (
-                old is not None
-                and overlap(old.box, box) > 0.34
-                and 0 <= stamp - old.seen < 0.7
-            ):
-                o = old
-                available.remove(o)
+            if o is not None:
                 if (
                     overlap(box, o.box) < 0.75
                     or stamp - getattr(o, "scanned", -1) > 0.65
                 ):
                     o.mask = None
+                dt = stamp - o.seen
+                if dt > 0:
+                    move = np.array(
+                        [
+                            box[0] + box[2] - o.box[0] - o.box[2],
+                            box[1] + box[3] - o.box[1] - o.box[3],
+                        ]
+                    ) / (2 * dt)
+                    o.velocity = (
+                        move if o.velocity is None else 0.5 * o.velocity + 0.5 * move
+                    )
                 o.box, o.seen = box, stamp
             else:
                 self.serial += 1
@@ -114,4 +168,11 @@ class Scene:
         for o in available:
             if stamp - o.seen < 0.7:
                 self.tracks.append(o)
+                # Bridge brief misses of an established object instead of flickering.
+                if (
+                    stamp - o.seen < 0.3
+                    and len(o.votes) >= 3
+                    and all(overlap(o.box, v.box) < 0.5 for v in self.visible)
+                ):
+                    self.visible.append(o)
         return self.visible

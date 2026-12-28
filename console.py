@@ -46,6 +46,7 @@ class Console:
         )
         self.screen, self.eye = geometry.settings(pt.HOME)
         self.profiles = [Aim(pt.HOME / f"point-v5-{key}-{i}.npz") for i in (0, 1)]
+        self.set_prior()
         self.side = 1
         self.aim = self.profiles[self.side]
         self.direct = False
@@ -86,6 +87,10 @@ class Console:
         self.last_ray = 0
         self.hot = False
 
+    def set_prior(self):
+        for aim in self.profiles:
+            aim.prior = geometry.screen_prior(self.screen)
+
     def type_key(self, key):
         if key == 27:
             self.editor = None
@@ -120,6 +125,7 @@ class Console:
                 settings["eye"] = eye
                 (pt.HOME / "monitor.json").write_text(json.dumps(settings, indent=2))
                 self.screen, self.eye = screen, eye
+                self.set_prior()
                 self.message = "Geometry saved   Run P again"
             except (ValueError, IndexError, OSError):
                 return
@@ -498,7 +504,14 @@ class Console:
                     else None
                 )
                 self.aim.direct = self.direct
-                pos = self.aim.project(p, d, size, stamp, signals, confidence, physical)
+                metric = (
+                    geometry.metric_ray(p, xyz, d, size, self.lens.params)
+                    if xyz is not None
+                    else None
+                )
+                pos = self.aim.project(
+                    p, d, size, stamp, signals, confidence, physical, metric
+                )
                 self.last_aim_time = stamp
                 if not calibrating:
                     focus = pt.target(objects, pos, self.focus)
@@ -567,9 +580,11 @@ class Console:
             return
         self.focus = focus or (self.pin if self.pin in self.scene.visible else None)
         self.args.focus = None
+        self.args.focus_every = 0.62 if self.focus or self.aiming else 2.0
         if self.focus:
             self.args.focus = self.focus.box
         elif hands and self.flags[2]:
+            # Look for a held object now and then, more often while pointing.
             p = hands[0][0]
             self.args.focus = tuple(np.int32(np.r_[p.min(0), p.max(0)]))
 

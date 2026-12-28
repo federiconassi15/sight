@@ -7,7 +7,7 @@ import numpy as np
 
 import acceleration as gpu
 from extras import ROOT, Runner
-from tracking import overlap
+from tracking import KEEP, SURE, overlap
 
 COCO = "person bicycle car motorcycle airplane bus train truck boat traffic_light fire_hydrant stop_sign parking_meter bench bird cat dog horse sheep cow elephant bear zebra giraffe backpack umbrella handbag tie suitcase frisbee skis snowboard sports_ball kite baseball_bat baseball_glove skateboard surfboard tennis_racket bottle wine_glass cup fork knife spoon bowl banana apple sandwich orange broccoli carrot hot_dog pizza donut cake chair couch potted_plant bed dining_table toilet tv laptop mouse remote keyboard cell_phone microwave oven toaster sink refrigerator book clock vase scissors teddy_bear hair_drier toothbrush".replace(
     "_", "-"
@@ -16,16 +16,16 @@ COCO = "person bicycle car motorcycle airplane bus train truck boat traffic_ligh
 
 class Everyday:
     def __init__(self, accelerated):
-        self.model = Runner("coco", "yolo26n-seg.onnx", accelerated)
+        self.model = Runner("coco640", "yolo26s-seg.onnx", accelerated, threads=2)
 
     def __call__(self, frame):
-        blob, gain, dx, dy = gpu.letterbox(frame, 384)
+        blob, gain, dx, dy = gpu.letterbox(frame, 640)
         rows, protos = self.model(blob)
         _h, _w = frame.shape[:2]
         if rows.shape[1] == 116:
             raw = rows[0].T
             scores = raw[:, 4:84].max(1)
-            raw = raw[scores > 0.43]
+            raw = raw[scores > KEEP]
             if not len(raw):
                 return []
             scores = raw[:, 4:84].max(1)
@@ -33,7 +33,7 @@ class Everyday:
             rect = raw[:, :4].copy()
             rect[:, :2] -= 0.5 * rect[:, 2:]
             keep = np.asarray(
-                cv.dnn.NMSBoxes(rect.tolist(), scores.tolist(), 0.43, 0.5), int
+                cv.dnn.NMSBoxes(rect.tolist(), scores.tolist(), KEEP, 0.55), int
             ).ravel()
             rect[:, 2:] += rect[:, :2]
             rows = np.column_stack([rect, scores, ids, raw[:, 84:]])[keep]
@@ -42,10 +42,10 @@ class Everyday:
         else:
             raise ValueError("Unexpected segmentation output")
         found = []
-        for row in rows[:16]:
-            if row[4] < 0.43 or int(row[5]) == 0:
+        for row in rows[:40]:
+            if row[4] < KEEP or int(row[5]) == 0:
                 continue
-            box = gpu.unpack(row[None, None], COCO, frame.shape, gain, dx, dy, 0.43)
+            box = gpu.unpack(row[None, None], COCO, frame.shape, gain, dx, dy, KEEP)
             if not box:
                 continue
             (l, t, r, b), word, conf = box[0]
@@ -65,24 +65,17 @@ class Everyday:
 
 
 def combine(base, second):
-    output = list(base)
-    for box, label, score, _ in second:
-        old = max(output, key=lambda v: overlap(v[0], box), default=None)
-        if old is not None and overlap(old[0], box) > 0.42:
-            generic = old[1].lower() in {
-                "gadget",
-                "device",
-                "thing",
-                "object",
-                "equipment",
-                "boxing glove",
-                "firecracker",
-            }
-            if not generic and old[2] > score - 0.08:
-                continue
-            output.remove(old)
-        if score >= 0.54 or old is not None and overlap(old[0], box) > 0.42:
-            output.append((box, label, score))
+    """Trust the everyday detector for its 79 classes, YOLOE for everything else.
+
+    Weak everyday boxes are kept for the tracker, which only uses them to hold on to
+    an object it already knows.
+    """
+    output = [(box, label, score) for box, label, score, _ in second if score >= SURE]
+    for part in (base, [row[:3] for row in second if row[2] < SURE]):
+        solid = output.copy()
+        output += [
+            row for row in part if all(overlap(row[0], o[0]) < 0.55 for o in solid)
+        ]
     return output
 
 
@@ -90,31 +83,20 @@ class Dual:
     def __init__(self, primary, args, accelerated):
         self.primary, self.args, self.accelerated = primary, args, accelerated
         self.second = None
-        self.last_frame = None
-        self.next = 0
-        self.enabled = (ROOT / "yolo26n-seg.onnx").is_file()
+        self.retry = 0
+        self.enabled = (ROOT / "yolo26s-seg.onnx").is_file()
 
     def __call__(self, frame):
-        base = self.primary(frame)
-        if not self.enabled or getattr(self.args, "hot", False):
-            return base
-        if monotonic() < self.next:
-            last, items = getattr(self.args, "instances", (0, []))
-            if items and monotonic() - last < 0.35 and self.last_frame is not None:
-                # Carry secondary labels only across nearly unchanged images.
-                tiny = cv.resize(frame, (96, 64))
-                if np.mean(cv.absdiff(tiny, self.last_frame)) < 2.5:
-                    return combine(base, items)
-            return base
-        try:
-            if self.second is None:
-                self.second = Everyday(self.accelerated)
-            found = self.second(frame)
-            self.last_frame = cv.resize(frame, (96, 64))
-            self.args.instances = (monotonic(), found)
-            self.next = monotonic() + (0.18 if self.accelerated else 0.65)
-            return combine(base, found)
-        except Exception as exc:  # noqa: BLE001 - optional secondary model
-            self.enabled = False
-            print("Second detector disabled:", exc, flush=True)
-            return base
+        found = None
+        if self.enabled and monotonic() >= self.retry:
+            try:
+                if self.second is None:
+                    self.second = Everyday(self.accelerated)
+                found = self.second(frame)
+                self.args.instances = (monotonic(), found)
+            except Exception as exc:  # noqa: BLE001 - optional secondary model
+                self.retry = monotonic() + 10
+                print("Everyday detector failed, retrying in 10 s:", exc, flush=True)
+        if found is not None and getattr(self.args, "hot", False):
+            return combine([], found)
+        return combine(self.primary(frame), found or [])

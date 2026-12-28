@@ -249,7 +249,7 @@ def optional_plans():
 
     for key, file in [
         ("palm", PALM),
-        ("coco", "yolo26n-seg.onnx"),
+        ("coco640", "yolo26s-seg.onnx"),
         ("sface", FACE),
     ]:
         path = ROOT / file

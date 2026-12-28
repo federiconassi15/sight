@@ -118,11 +118,63 @@ class TrackedPose:
         return updated
 
 
+class SteadyBody:
+    """Give bodies lasting IDs and remove joint jitter without adding visible lag."""
+
+    def __init__(self, predict):
+        self.predict = predict
+        self.tracks = []
+
+    def __call__(self, frame):
+        poses = self.predict(frame)
+        now = monotonic()
+        self.tracks = [t for t in self.tracks if now - t["seen"] < 0.5]
+        free = self.tracks.copy()
+        result = []
+        for p, s in poses:
+            torso = p[5:13][s[5:13] > 0.35]
+            size = max(20.0, float(np.ptp(torso, axis=0).max()) if len(torso) else 0.0)
+
+            def gap(t, p=p, s=s, size=size):
+                both = (s[:17] > 0.35) & (t["s"][:17] > 0.35)
+                if both.sum() < 3:
+                    return np.inf
+                d = np.linalg.norm(p[:17][both] - t["raw"][:17][both], axis=1)
+                return float(np.median(d)) / size
+
+            track = min(free, key=gap, default=None)
+            if track is None or gap(track) > 0.8:
+                track = {"p": p, "v": np.zeros_like(p, float), "seen": None}
+                self.tracks.append(track)
+            else:
+                free = [t for t in free if t is not track]
+            if track["seen"] is not None and now > track["seen"]:
+                # Vectorized One Euro filter in units of body size.
+                dt = now - track["seen"]
+                rate = 1 / (1 + 1 / (2 * np.pi * 1.5 * dt))
+                speed = (p - track["raw"]) / dt / size
+                track["v"] += rate * (speed - track["v"])
+                cutoff = 2.5 + 8 * np.abs(track["v"])
+                alpha = 1 / (1 + 1 / (2 * np.pi * cutoff * dt))
+                fresh = (track["s"] <= 0.32) & (s > 0.32)
+                alpha[fresh] = 1
+                smooth = track["p"] + alpha * (p - track["p"])
+            else:
+                smooth = p
+            track.update(p=smooth, raw=p, s=s, seen=now)
+            result.append((smooth, s))
+        return result
+
+
 def overlap(a, b):
     x, y, r, d = a
     u, v, w, h = b
     intersection = max(0, min(r, w) - max(x, u)) * max(0, min(d, h) - max(y, v))
     return intersection / max(1, (r - x) * (d - y) + (w - u) * (h - v) - intersection)
+
+
+SURE = 0.35  # Shown and allowed to start a track.
+KEEP = 0.18  # Only allowed to continue one.
 
 
 def clean(boxes):
@@ -293,7 +345,7 @@ class Objects:
             detected = rescan(
                 frame, focus, getattr(self.predict, "primary", self.predict), detected
             )
-            self.zoom = monotonic() + 0.62
+            self.zoom = monotonic() + getattr(self.args, "focus_every", 0.62)
         for box, label, score in clean(detected):
             old = max(
                 (b for b in self.previous if b[1] == label),

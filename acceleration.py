@@ -12,7 +12,7 @@ CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
 
 
 EXTRA = {
-    "coco": (384, 384),
+    "coco640": (640, 640),
     "sface": (112, 112),
 }
 
@@ -163,7 +163,7 @@ class Engine:
         if self.host[self.input].shape != shape:
             raise RuntimeError("Unexpected input shape")
         self.outputs = [n for n in names if n != self.input]
-        if key == "coco":
+        if key == "coco640":
             self.outputs = ["output0", "output1"]
         if key.startswith("hand3d"):
             self.outputs = ["Identity", "Identity_1", "Identity_2", "Identity_3"]

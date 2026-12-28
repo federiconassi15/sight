@@ -23,9 +23,9 @@ MODELS = {
         ZOO + "face_detection_yunet/" + YUNET,
         "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
     ),
-    "yolo26n-seg.pt": (
-        "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-seg.pt",
-        "361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f",
+    "yolo26s-seg.pt": (
+        "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-seg.pt",
+        "3da1d83e31caec96f9300eb4064f4f62882c133c7c264d63dfe61a7c197837a4",
     ),
     "gesture.task": (
         "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
@@ -61,13 +61,13 @@ def setup():
             print(name, exc, "Retry with .venv/bin/python extras.py")
 
 
-def session(name):
+def session(name, threads=1):
     import onnxruntime as ort
 
     ort.disable_telemetry_events()
 
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 1
+    opts.intra_op_num_threads = threads
     opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(
         str(ROOT / name), opts, providers=["CPUExecutionProvider"]
@@ -253,7 +253,7 @@ class World:
 
 
 class Runner:
-    def __init__(self, key, file, accelerated):
+    def __init__(self, key, file, accelerated, threads=1):
         self.engine = None
         if accelerated:
             import acceleration as gpu
@@ -264,7 +264,7 @@ class Runner:
                 except RuntimeError as err:
                     print(key, err)
         if self.engine is None:
-            self.net = session(file)
+            self.net = session(file, threads)
 
     def __call__(self, blob):
         if self.engine:
@@ -294,7 +294,7 @@ class Face:
 
 if __name__ == "__main__":
     setup()
-    pt = ROOT / "yolo26n-seg.pt"
+    pt = ROOT / "yolo26s-seg.pt"
     if (
         pt.is_file()
         and not pt.with_suffix(".onnx").exists()
@@ -307,7 +307,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(dir=ROOT) as folder:
             temp = Path(folder) / pt.name
             temp.write_bytes(pt.read_bytes())
-            cmd = "from ultralytics import YOLO;import sys;YOLO(sys.argv[1]).export(format='onnx',imgsz=384,simplify=False,opset=17,device='cpu')"
+            cmd = "from ultralytics import YOLO;import sys;YOLO(sys.argv[1]).export(format='onnx',imgsz=640,simplify=False,opset=17,device='cpu')"
             if (
                 subprocess.run(
                     [sys.executable, "-c", cmd, str(temp)],

@@ -20,6 +20,7 @@ IGNORE = {
     "furniture",
     "desk",
     "table",
+    "dining table",
     "clothing",
     "shirt",
     "sleeve",
@@ -93,7 +94,7 @@ def eligible(o, size):
     fraction = area(o.box) / max(1, size[0] * size[1])
     return (
         0.001 <= fraction <= 0.78
-        and o.score >= 0.53
+        and o.score >= 0.42
         and (len(o.votes) >= 2 or o.score >= 0.78)
     )
 

@@ -58,7 +58,7 @@ class Models(unittest.TestCase):
     def test_uncalibrated_ray_and_area(self):
         p, s = self.p, self.s
         q = np.zeros((21, 3))
-        q[5:9] = np.arange(4)[:, None] * [0.20, -0.26, -1]
+        q[5:9] = np.arange(4)[:, None] * [0.35, 0.35, -1]
         with (
             patch("pointing.ring", wraps=pointing.ring) as ring,
             patch("pointing.arrow", wraps=pointing.arrow) as arrow,

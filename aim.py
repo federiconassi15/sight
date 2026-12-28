@@ -8,6 +8,8 @@ import cv2 as cv
 import numpy as np
 from OneEuroFilter import OneEuroFilter
 
+import geometry
+
 # Follow a serpentine path. Three extra targets are never used for fitting.
 GRID = np.array(
     [
@@ -150,6 +152,8 @@ class Aim:
         self.matrix = None
         self.mesh = None
         self.body_matrix = None
+        self.screen = None
+        self.prior = geometry.screen_prior()
         self.corrections = np.empty((0, 4))
         self.testing = False
         self.targets = TARGETS
@@ -175,6 +179,8 @@ class Aim:
                         self.mesh = data["mesh"]
                     if "body" in data and data["body"].shape == (23, 2):
                         self.body_matrix = data["body"]
+                    if "screen" in data and data["screen"].shape == (9,):
+                        self.screen = data["screen"]
                     if "bias" in data:
                         self.bias = data["bias"]
                     if "local" in data:
@@ -183,20 +189,43 @@ class Aim:
             pass
 
     def reset(self):
-        self.buffer = deque(maxlen=36)
+        self.buffer = deque(maxlen=60)
         self.cursor = None
         self.filter = Cursor()
         self.stamp = None
         self.skip_until = 0
 
+    def hold(self):
+        """A short still hold, or a longer shaky one whose average is not drifting."""
+        for window, drifting in ((0.40, False), (0.90, True)):
+            block = [
+                row for row in self.buffer if self.buffer[-1][0] - row[0] <= window
+            ]
+            if len(block) < 6 or block[-1][0] - block[0][0] < (
+                0.45 if drifting else 0.16
+            ):
+                continue
+            group = np.array([v[:4] for _, v, _ in block])
+            noise = np.percentile(abs(group - np.median(group, 0)), 80, axis=0)
+            if noise[:2].max() < 0.025 and noise[2:4].max() < 0.085:
+                return block
+            if not drifting or len(block) < 10:
+                continue
+            thirds = np.array_split(group, 3)
+            medians = np.array([np.median(v, 0) for v in thirds])
+            drift = np.ptp(medians, axis=0)
+            if (
+                noise[:2].max() < 0.035
+                and noise[2:4].max() < 0.25
+                and drift[:2].max() < 0.025
+                and drift[2:4].max() < 0.12
+            ):
+                return block
+        return None
+
     @property
     def ready(self):
-        if len(self.buffer) < 6 or self.buffer[-1][0] - self.buffer[0][0] < 0.16:
-            return False
-        group = np.array([v for _, v, _ in self.buffer])
-        group = group[:, :4]
-        noise = np.percentile(abs(group - np.median(group, 0)), 80, axis=0)
-        return bool(noise[:2].max() < 0.025 and noise[2:4].max() < 0.085)
+        return bool(self.buffer) and self.hold() is not None
 
     def check(self):
         self.start()
@@ -229,7 +258,9 @@ class Aim:
     def compatible(self, size):
         return self.matrix is not None and abs(size[0] / size[1] - self.aspect) < 0.025
 
-    def persist(self, matrix, error, aspect, body, bias, local=(), mesh=None):
+    def persist(
+        self, matrix, error, aspect, body, bias, local=(), mesh=None, screen=None
+    ):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
             file = Path(temp) / "aim.npz"
@@ -240,6 +271,7 @@ class Aim:
                 error=error,
                 aspect=aspect,
                 body=body if body is not None else [],
+                screen=screen if screen is not None else [],
                 bias=bias,
                 local=np.asarray(local).reshape(-1, 4),
             )
@@ -271,6 +303,7 @@ class Aim:
                 bias,
                 local,
                 self.mesh,
+                self.screen,
             )
         except OSError:
             return "Could not save correction"
@@ -279,7 +312,17 @@ class Aim:
         self.reset()
         return "Aim correction saved"
 
-    def project(self, p, d, size, stamp, body=None, confidence=0.0, screen=None):
+    def project(
+        self,
+        p,
+        d,
+        size,
+        stamp,
+        body=None,
+        confidence=0.0,
+        screen=None,
+        metric=None,
+    ):
         if self.stamp == stamp and self.cursor is not None:
             return self.cursor * size
         if self.stamp is not None and stamp - self.stamp > 0.25:
@@ -293,37 +336,34 @@ class Aim:
             extra[:10] = body
         if screen is not None:
             extra[10:] = screen
-        full = np.r_[raw, extra]
+        if metric is None:
+            # Estimate distance from apparent palm width using an 8 cm hand span.
+            span = max(np.linalg.norm(p[5] - p[17]), np.linalg.norm(p[0] - p[9]), 10.0)
+            depth = np.clip(0.08 * max(size) / span, 0.20, 0.95)
+            metric = np.r_[(p[8] - 0.5 * size) / max(size), 1.0] * depth, d
+        full = np.r_[raw, extra, metric[0], metric[1]]
         self.quality = 0.0
         if self.samples is not None and stamp >= self.skip_until:
             self.buffer.append((stamp, full, confidence))
-            while len(self.buffer) > 6 and stamp - self.buffer[0][0] > 0.40:
+            while len(self.buffer) > 6 and stamp - self.buffer[0][0] > 0.95:
                 self.buffer.popleft()
-        if self.compatible(size) and not getattr(self, "direct", False):
+        if getattr(self, "direct", False):
+            uv = raw[:2].copy()
+        elif self.compatible(size) and self.screen is not None:
+            uv = geometry.cast(self.screen, *metric)[0]
+            uv = uv + self.adjustment(uv)
+        elif self.compatible(size):
             uv = warp(np.r_[raw, 1] @ self.matrix, self.mesh)
             if self.body_matrix is not None:
                 used = np.any(self.body_matrix[:-1] != 0, axis=1)
-                if np.isfinite(full[used]).all():
-                    fused = np.r_[np.nan_to_num(full), 1] @ self.body_matrix
+                if np.isfinite(full[:22][used]).all():
+                    fused = np.r_[np.nan_to_num(full[:22]), 1] @ self.body_matrix
                     uv, self.quality = blend(
                         uv, fused, confidence if used[10:20].any() else 0.8
                     )
             uv += self.adjustment(uv)
-        elif getattr(self, "direct", False):
-            uv = raw[:2].copy()
         else:
-            # A centered camera and a 53 cm display are only a prior. Estimate
-            # distance from apparent palm width using an 8 cm hand span.
-            span = max(np.linalg.norm(p[5] - p[17]), np.linalg.norm(p[0] - p[9]), 10.0)
-            depth = np.clip(0.08 * max(size) / span, 0.20, 0.95)
-            dimensions = 0.53 * size / size[0]
-            slope = d[:2] / max(0.24, -float(d[2]))
-            origin = (p[8] - 0.5 * size) / max(size)
-            uv = (
-                screen.copy()
-                if screen is not None
-                else 0.5 + np.array([-1.0, 1.0]) * depth * (origin + slope) / dimensions
-            )
+            uv = geometry.cast(self.prior, *metric)[0]
         goal = uv
         noise = 0.011 + min(0.025, self.error or 0.02) * 0.32
         self.cursor = self.filter.update(goal, dt, noise)
@@ -335,8 +375,9 @@ class Aim:
     def save(self):
         if self.samples is None or not self.ready:
             return "Hold steady until the cross turns green"
-        block = np.array([v for _, v, _ in self.buffer])
-        self.weights.append(float(np.median([w for _, _, w in self.buffer])))
+        rows = self.hold()
+        block = np.array([v for _, v, _ in rows])
+        self.weights.append(float(np.median([w for _, _, w in rows])))
         self.buffer.clear()
         self.skip_until = self.stamp + 0.18
         self.samples.append(block)
@@ -355,21 +396,46 @@ class Aim:
             return f"5 targets   mean {np.mean(self.errors):.1f} px   worst {max(self.errors):.1f} px"
         if n == len(GRID):
             self.candidate = fit([v[:, :10] for v in self.samples])
-            if self.candidate is None:
+            self.plane = self.fit_plane(self.samples, GRID)
+            if self.candidate is None and self.plane is None:
                 self.samples = None
                 return "Inconsistent aim. Press P to retry"
             return "Check accuracy on three new targets"
         if n > len(GRID):
-            guess = np.r_[np.median(block[:, :10], 0), 1] @ self.candidate
-            err = np.linalg.norm((guess - TARGETS[n - 1]) * self.size) / np.linalg.norm(
-                self.size
-            )
+            err = np.inf
+            if self.candidate is not None:
+                guess = np.r_[np.median(block[:, :10], 0), 1] @ self.candidate
+                err = self.miss(guess, TARGETS[n - 1])
             self.errors.append(float(err))
         if n < len(TARGETS):
             return "Next marker"
         holds = self.samples
         self.samples = None
         error = float(np.mean(self.errors))
+        if self.plane is not None:
+            misses = [
+                self.miss(guess, target)
+                for guess, target in zip(
+                    self.plane_points(self.plane, holds[9:]), CHECKS
+                )
+            ]
+            # A real screen plane keeps working after the hand or chair moves, so
+            # prefer it unless the position-bound fit is clearly more accurate.
+            if (
+                np.mean(misses) <= 0.055
+                and max(misses) <= 0.09
+                and np.mean(misses) <= max(1.25 * error, error + 0.006)
+            ):
+                plane = self.fit_plane(holds, TARGETS)
+                return self.finish(
+                    self.candidate if self.candidate is not None else np.zeros((11, 2)),
+                    float(np.mean(misses)),
+                    None,
+                    None,
+                    self.plane if plane is None else plane,
+                )
+        if self.candidate is None:
+            return "Inconsistent aim. Press P to retry"
         mesh = np.array(
             [np.r_[np.median(g[:, :10], 0), 1] @ self.candidate for g in holds[:9]]
         )
@@ -387,7 +453,6 @@ class Aim:
             mesh = None
         if error > 0.055 or max(self.errors) > 0.09:
             return f"Miss {error:.1%} of diagonal. Not saved. P to retry"
-        aspect = self.size[0] / self.size[1]
         body = None
         worst = max(self.errors)
         # Compare eye, arm, physical projection and joint fits independently.
@@ -426,17 +491,47 @@ class Aim:
                 body = mapped
                 error = float(np.mean(misses))
                 worst = max(misses)
+        return self.finish(self.candidate, error, body, mesh, None)
+
+    def miss(self, guess, target):
+        return float(
+            np.linalg.norm((guess - target) * self.size) / np.linalg.norm(self.size)
+        )
+
+    @staticmethod
+    def plane_points(plane, holds):
+        rows = np.array([np.median(g[:, 22:28], 0) for g in holds])
+        return geometry.cast(plane, rows[:, :3], rows[:, 3:])
+
+    def fit_plane(self, holds, targets):
+        rows = np.array([np.median(g[:, 22:28], 0) for g in holds])
+        if not np.isfinite(rows).all():
+            return None
         try:
-            self.persist(self.candidate, error, aspect, body, np.zeros(2), mesh=mesh)
+            plane = geometry.fit_screen(rows[:, :3], rows[:, 3:], targets, self.prior)
+        except np.linalg.LinAlgError:
+            return None
+        errors = [
+            self.miss(a, b) for a, b in zip(self.plane_points(plane, holds), targets)
+        ]
+        return plane if np.mean(errors) < 0.08 else None
+
+    def finish(self, matrix, error, body, mesh, screen):
+        aspect = self.size[0] / self.size[1]
+        try:
+            self.persist(
+                matrix, error, aspect, body, np.zeros(2), mesh=mesh, screen=screen
+            )
         except OSError:
             return "Could not save aim profile"
         self.corrections = np.empty((0, 4))
-        self.mesh = mesh
-        self.matrix = self.candidate
-        self.body_matrix = body
+        self.mesh, self.matrix, self.body_matrix = mesh, matrix, body
+        self.screen = screen
         self.bias = np.zeros(2)
         self.error = error
         self.aspect = aspect
         self.reset()
-        mode = "hand + body" if body is not None else "hand"
+        mode = "screen plane" if screen is not None else "hand"
+        if body is not None:
+            mode = "hand + body"
         return f"Calibrated {mode}   mean miss {error:.1%} of video diagonal"
