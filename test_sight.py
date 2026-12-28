@@ -1,10 +1,12 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
+import cv2 as cv
 import numpy as np
 
 from overlay import render
-from sight import Worker
+from sight import Worker, main
 from vision import Hands, fingers, pose_adapter, total
 
 
@@ -51,6 +53,14 @@ class Tests(unittest.TestCase):
         worker.submit((0, None))
         worker.submit((1, None))
         self.assertEqual(worker.pending.get_nowait()[0], 1)
+
+    def test_right_click_opens_no_window_menu(self):
+        with (
+            patch("sight.cv.namedWindow", side_effect=InterruptedError) as window,
+            self.assertRaises(InterruptedError),
+        ):
+            main(SimpleNamespace(check=None))
+        self.assertTrue(window.call_args.args[1] & cv.WINDOW_GUI_NORMAL)
 
     def test_draw(self):
         frame = np.zeros((480, 640, 3), np.uint8)

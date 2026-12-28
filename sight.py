@@ -131,7 +131,10 @@ def main(args):
         ):
             raise SystemExit("Cannot save image")
         return
-    cv.namedWindow("Sight", cv.WINDOW_NORMAL | cv.WINDOW_KEEPRATIO)
+    # The expanded Qt window opens a menu on right click, which stops the picture.
+    cv.namedWindow(
+        "Sight", cv.WINDOW_NORMAL | cv.WINDOW_KEEPRATIO | cv.WINDOW_GUI_NORMAL
+    )
     cv.resizeWindow("Sight", 1120, 630)
     workers = [Worker(k, args) for k in KINDS]
     for worker in workers:
