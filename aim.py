@@ -16,116 +16,121 @@ GRID = np.array(
 )
 CHECKS = np.array([[0.32, 0.68], [0.69, 0.31], [0.46, 0.39]])
 TARGETS = np.vstack((GRID, CHECKS))
-DEFAULT = Path.home() / ".local" / "share" / "sight" / "point-v3.npz"
+DEFAULT = Path.home() / ".local" / "share" / "sight" / "point-v5.npz"
 
 
 def features(p, d, size):
-    # The fingertip can move even at constant angle. Preserve origin, direction
-    # and foreshortening separately until we have observed the user's motion.
-    tip = p[8] / size
+    """Project the index line to a virtual camera plane. Learn actual screen alignment."""
     palm = max(8.0, np.linalg.norm(p[9] - p[0]), np.linalg.norm(p[5] - p[17]))
-    offset = (p[8] - p[5]) / palm
-    slope = d[:2] / max(0.38, -float(d[2]))
-    return np.concatenate([tip, d[:2], slope, offset, p[0] / size])
+    slope = d[:2] / max(0.24, -float(d[2]))
+    tip = p[8] / size
+    plane = tip + slope * max(size) / size
+    return np.r_[tip, slope, plane, (p[8] - p[5]) / palm, p[0] / size]
 
 
 def fit(groups):
-    """Select a predictor per axis by held-out target error plus within-hold noise."""
-    centers = np.array([np.median(g, axis=0) for g in groups])
-    cols = centers.shape[1]
-    if len(centers) != len(GRID) or not np.isfinite(centers).all():
+    """Fit 2-D mappings as pairs, penalizing noise amplification on actual holds."""
+    if len(groups) != 9:
         return None
-    scale = centers.std(0)
-    mean = centers.mean(0)
-    z = (centers - mean) / np.maximum(scale, 0.001)
-    spread = np.vstack([g - c for g, c in zip(groups, centers)])
-    # Ridge candidates include direct image alignment for those who sight
-    # along their finger, angular aiming and combined position/angle models.
-    subsets = [
-        (0, 1),
-        (2, 3),
-        (4, 5),
-        (6, 7),
-        (8, 9),
-        (0, 1, 2, 3),
-        (0, 1, 4, 5),
-        (0, 1, 6, 7),
-        (6, 7, 8, 9),
-        tuple(range(cols)),
-    ]
-    for k in range(10, cols, 2):
-        subsets.extend(
-            [(k, k + 1), (0, 1, k, k + 1), (2, 3, k, k + 1), (6, 7, k, k + 1)]
-        )
-    options = []
-    for ids in subsets:
-        if max(ids) >= cols or np.any(scale[list(ids)] < 0.008):
-            continue
-        x = z[:, ids]
-        for penalty in (0.001, 0.35, 2.0):
-            transform = np.linalg.solve(x.T @ x + np.eye(len(ids)) * penalty, x.T)
-            weights = np.zeros((cols, 2))
-            weights[list(ids)] = (transform @ (GRID - 0.5)) / scale[list(ids), None]
-            intercept = 0.5 - mean @ weights
-            leverage = np.diag(x @ transform) + 1 / len(GRID)
-            residual = (centers @ weights + intercept - GRID) / np.maximum(
-                0.02, 1 - leverage[:, None]
-            )
-            jitter = np.percentile(np.abs(spread @ weights), 80, axis=0)
-            score = np.sqrt(np.mean(residual**2, axis=0)) + jitter + len(ids) * 0.001
-            if np.isfinite(score).all():
-                options.append((score, np.vstack([weights, intercept])))
-    if not options:
+    x = np.array([np.median(g, 0) for g in groups])
+    if not np.isfinite(x).all():
         return None
-    matrix = []
-    for axis in range(2):
-        ranked = sorted(options, key=lambda o: o[0][axis])
-        best = ranked[0][0][axis]
-        if best > 0.135:
-            return None
-        close = [o for o in ranked[:4] if o[0][axis] <= best + 0.012]
-        matrix.append(
-            np.average(
-                [m[:, axis] for _, m in close],
-                axis=0,
-                weights=[1 / (s[axis] + 0.003) ** 2 for s, _ in close],
-            )
-        )
-    result = np.column_stack(matrix)
-    if (
-        np.max(np.abs(np.column_stack([centers, np.ones(len(GRID))]) @ result - GRID))
-        > 0.125
-    ):
-        return None
+    width = x.shape[1]
+    variations = np.vstack([g - c for g, c in zip(groups, x)])
+    best = 0.135
+    result = None
+    for start in range(0, width, 2):
+        for extra in ([], [0, 1], [2, 3], [8, 9]):
+            cols = list(dict.fromkeys([start, start + 1, *extra]))
+            if start < 10 and width > 10:
+                continue
+            center = x[:, cols].mean(0)
+            X = x[:, cols] - center
+            scale = X.std(0)
+            if np.any(scale < 0.004):
+                continue
+            X /= scale
+            # Total within-hold covariance discourages unstable ray dimensions.
+            noise = variations[:, cols] / scale
+            stability = noise.T @ noise / len(noise)
+            for reg in (0.0002, 0.045, 0.45):
+                projection = np.linalg.solve(
+                    X.T @ X + reg * np.eye(len(cols)) + 9 * stability, X.T
+                )
+                coef = projection @ (GRID - 0.5)
+                residual = (X @ coef + 0.5 - GRID) / np.maximum(
+                    0.02, 1 - 1 / 9 - np.diag(X @ projection)
+                )[:, None]
+                error = np.linalg.norm(residual, axis=1)
+                jitter = np.linalg.norm(noise @ coef, axis=1)
+                loss = (
+                    0.6 * error.mean()
+                    + 0.4 * error.max()
+                    + np.quantile(jitter, 0.85)
+                    + 0.001 * len(cols)
+                )
+                if loss < best:
+                    best = loss
+                    result = np.zeros((width + 1, 2))
+                    result[cols] = coef / scale[:, None]
+                    result[-1] = 0.5 - center @ result[cols]
     return result
 
 
-class Kalman:
-    """Independent constant-velocity axes with shared motion uncertainty."""
+TRIANGLES = np.array(
+    [
+        [0, 1, 4],
+        [0, 4, 5],
+        [1, 2, 4],
+        [2, 3, 4],
+        [3, 8, 4],
+        [8, 7, 4],
+        [7, 6, 4],
+        [6, 5, 4],
+    ]
+)
 
+
+def warp(uv, mesh):
+    """Piecewise affine inversion of the measured grid, including mirrored cameras."""
+    if mesh is None:
+        return uv
+    tri = mesh[TRIANGLES]
+    a = tri[:, 1] - tri[:, 0]
+    b = tri[:, 2] - tri[:, 0]
+    r = uv - tri[:, 0]
+    det = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+    if np.min(det) < 0.024:
+        return uv
+    u = (r[:, 0] * b[:, 1] - r[:, 1] * b[:, 0]) / det
+    v = (a[:, 0] * r[:, 1] - a[:, 1] * r[:, 0]) / det
+    weights = np.column_stack([1 - u - v, u, v])
+    k = np.argmax(weights.min(1))
+    return weights[k] @ GRID[TRIANGLES[k]] if weights[k].min() > -0.45 else uv
+
+
+class Cursor:
     def __init__(self):
-        self.x = None
-        self.P = np.diag([0.001, 0.3])
-        self.sigma = 0.02
+        self.pos = None
+        self.sigma = 0.01
+        self.prev = None
 
-    def update(self, observation, dt, noise):
-        if self.x is None:
-            self.x = np.array([observation, np.zeros(2)])
-            return observation
-        dt = float(np.clip(dt, 0.005, 0.12))
-        f = np.array([[1.0, dt], [0.0, 0.70]])
-        self.x = f @ self.x
-        delta = observation - self.x[0]
-        motion = min(1.0, np.linalg.norm(delta) / 0.09)
-        q = (0.001 + motion**2 * 0.09) ** 2
-        pred = f @ self.P @ f.T + np.diag([q, q / dt**2])
-        gain = pred[:, 0] / (pred[0, 0] + noise**2)
-        self.x += np.outer(gain, delta)
-        self.P = pred - np.outer(gain, pred[0])
-        self.sigma = np.sqrt(max(0, self.P[0, 0])) + min(
-            0.04, float(np.linalg.norm(delta)) * 0.22
-        )
-        return self.x[0].copy()
+    def update(self, point, dt, noise):
+        if self.pos is None:
+            self.pos = point.copy()
+        delta = point - self.pos
+        dist = np.linalg.norm(delta)
+        # Reject a single isolated jump but pass a confirmed movement immediately.
+        jump = dist > max(0.055, 3 * noise)
+        if jump and self.prev is not None and np.linalg.norm(point - self.prev) > 0.07:
+            gain = 0.0
+        else:
+            cutoff = 1.0 + min(39.0, 140 * max(0.0, dist - noise * 1.1))
+            gain = 1 - np.exp(-2 * np.pi * dt * cutoff)
+        self.prev = point.copy()
+        self.pos += gain * delta
+        self.sigma = 0.8 * self.sigma + 0.2 * min(0.065, dist)
+        return self.pos.copy()
 
 
 def blend(hand, other, confidence):
@@ -138,6 +143,7 @@ class Aim:
     def __init__(self, path=DEFAULT):
         self.path = Path(path)
         self.matrix = None
+        self.mesh = None
         self.body_matrix = None
         self.corrections = np.empty((0, 4))
         self.testing = False
@@ -160,6 +166,8 @@ class Aim:
                     self.error = float(data["error"])
                     self.aspect = float(data["aspect"])
                     self.matrix = m
+                    if "mesh" in data and data["mesh"].shape == (9, 2):
+                        self.mesh = data["mesh"]
                     if "body" in data and data["body"].shape == (23, 2):
                         self.body_matrix = data["body"]
                     if "bias" in data:
@@ -171,9 +179,8 @@ class Aim:
 
     def reset(self):
         self.buffer = deque(maxlen=36)
-        self.recent = deque(maxlen=3)
         self.cursor = None
-        self.filter = Kalman()
+        self.filter = Cursor()
         self.stamp = None
         self.skip_until = 0
 
@@ -217,13 +224,14 @@ class Aim:
     def compatible(self, size):
         return self.matrix is not None and abs(size[0] / size[1] - self.aspect) < 0.025
 
-    def persist(self, matrix, error, aspect, body, bias, local=()):
+    def persist(self, matrix, error, aspect, body, bias, local=(), mesh=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
             file = Path(temp) / "aim.npz"
             np.savez(
                 file,
                 matrix=matrix,
+                mesh=[] if mesh is None else mesh,
                 error=error,
                 aspect=aspect,
                 body=body if body is not None else [],
@@ -251,7 +259,13 @@ class Aim:
         local = np.vstack([self.corrections[keep][-23:], np.r_[center, bias]])
         try:
             self.persist(
-                self.matrix, self.error, self.aspect, self.body_matrix, bias, local
+                self.matrix,
+                self.error,
+                self.aspect,
+                self.body_matrix,
+                bias,
+                local,
+                self.mesh,
             )
         except OSError:
             return "Could not save correction"
@@ -281,7 +295,7 @@ class Aim:
             while len(self.buffer) > 6 and stamp - self.buffer[0][0] > 0.40:
                 self.buffer.popleft()
         if self.compatible(size) and not getattr(self, "direct", False):
-            uv = np.r_[raw, 1] @ self.matrix
+            uv = warp(np.r_[raw, 1] @ self.matrix, self.mesh)
             if self.body_matrix is not None:
                 used = np.any(self.body_matrix[:-1] != 0, axis=1)
                 if np.isfinite(full[used]).all():
@@ -290,11 +304,22 @@ class Aim:
                         uv, fused, confidence if used[10:20].any() else 0.8
                     )
             uv += self.adjustment(uv)
-        else:
-            # Direct cursor mode is predictable without a measured screen mapping.
+        elif getattr(self, "direct", False):
             uv = raw[:2].copy()
-        self.recent.append(uv)
-        goal = np.median(self.recent, axis=0) if len(self.recent) == 3 else uv
+        else:
+            # A centered camera and a 53 cm display are only a prior. Estimate
+            # distance from apparent palm width using an 8 cm hand span.
+            span = max(np.linalg.norm(p[5] - p[17]), np.linalg.norm(p[0] - p[9]), 10.0)
+            depth = np.clip(0.08 * max(size) / span, 0.20, 0.95)
+            dimensions = 0.53 * size / size[0]
+            slope = d[:2] / max(0.24, -float(d[2]))
+            origin = (p[8] - 0.5 * size) / max(size)
+            uv = (
+                screen.copy()
+                if screen is not None
+                else 0.5 + np.array([-1.0, 1.0]) * depth * (origin + slope) / dimensions
+            )
+        goal = uv
         noise = 0.011 + min(0.025, self.error or 0.02) * 0.32
         self.cursor = self.filter.update(goal, dt, noise)
         self.uncertainty = float(
@@ -340,6 +365,21 @@ class Aim:
         holds = self.samples
         self.samples = None
         error = float(np.mean(self.errors))
+        mesh = np.array(
+            [np.r_[np.median(g[:, :10], 0), 1] @ self.candidate for g in holds[:9]]
+        )
+        checks = np.array(
+            [np.r_[np.median(g[:, :10], 0), 1] @ self.candidate for g in holds[9:]]
+        )
+        warped = np.array([warp(x, mesh) for x in checks])
+        errors = np.linalg.norm((warped - CHECKS) * self.size, axis=1) / np.linalg.norm(
+            self.size
+        )
+        if errors.mean() + 0.0005 < error and errors.max() <= max(self.errors):
+            self.errors = list(errors)
+            error = errors.mean()
+        else:
+            mesh = None
         if error > 0.055 or max(self.errors) > 0.09:
             return f"Miss {error:.1%} of diagonal. Not saved. P to retry"
         aspect = self.size[0] / self.size[1]
@@ -369,7 +409,7 @@ class Aim:
             ):
                 x = np.r_[np.median(g, 0), 1]
                 estimate, _ = blend(
-                    np.r_[x[:10], 1] @ self.candidate,
+                    warp(np.r_[x[:10], 1] @ self.candidate, mesh),
                     x @ choice,
                     conf if mapped[10:20].any() else 0.8,
                 )
@@ -382,10 +422,11 @@ class Aim:
                 error = float(np.mean(misses))
                 worst = max(misses)
         try:
-            self.persist(self.candidate, error, aspect, body, np.zeros(2))
+            self.persist(self.candidate, error, aspect, body, np.zeros(2), mesh=mesh)
         except OSError:
             return "Could not save aim profile"
         self.corrections = np.empty((0, 4))
+        self.mesh = mesh
         self.matrix = self.candidate
         self.body_matrix = body
         self.bias = np.zeros(2)

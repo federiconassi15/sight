@@ -103,6 +103,39 @@ def fused(bits, q, label):
     return tuple(out)
 
 
+def single_digit(p, s, xyz=None):
+    """Classify a lone raised index or middle even if the thumb is hidden."""
+    q = xyz if xyz is not None and np.isfinite(xyz).all() else p
+    palm = distance(q[9], q[0])
+    if palm < 1e-5 or s[0] < 0.28:
+        return ""
+    state = []
+    for base in (5, 9, 13, 17):
+        if min(s[base : base + 4]) < 0.28 and xyz is None:
+            state.append(None)
+            continue
+        chain = q[base : base + 4]
+        length = np.linalg.norm(np.diff(chain, axis=0), axis=1).sum()
+        if length < 0.28 * palm:
+            state.append(None)
+            continue
+        straight = distance(chain[0], chain[-1]) / length
+        state.append(
+            straight > 0.9
+            and angle(chain[0], chain[1], chain[-1]) > 142
+            and distance(q[0], chain[-1]) > distance(q[0], chain[1]) + 0.08 * palm
+        )
+    for i, name in enumerate(("Pointing", "Middle finger")):
+        if (
+            state[i]
+            and state[1 - i] is not None
+            and sum(bool(v) for v in state) == 1
+            and state.count(None) <= 1
+        ):
+            return name
+    return ""
+
+
 class HandFrames(list):
     def __init__(self):
         super().__init__()
@@ -112,6 +145,8 @@ class HandFrames(list):
         self.counts = []
         self.motion = []
         self.hidden = []
+        self.behind = []
+        self.signs = []
 
 
 def distinct(poses):
@@ -137,9 +172,44 @@ class HandPipeline:
         self.accelerated = accelerated
         self.model = None
         self.disabled = False
+        self.palms = None
+        self.palm_disabled = False
+        self.retry = 0
 
     def __call__(self, frame):
-        poses = distinct(self.predict(frame))
+        from extras import PALM, ROOT, World
+        from palms import Palms
+
+        fresh = []
+        if not self.palm_disabled and not self.disabled and (ROOT / PALM).is_file():
+            try:
+                if self.model is None:
+                    self.model = World(self.accelerated)
+                if self.palms is None:
+                    self.palms = Palms(self.accelerated)
+                fresh = self.palms.run(frame, self.model)
+            except Exception as exc:  # noqa: BLE001 - keep the independent RTM fallback
+                print("Palm model unavailable", exc, flush=True)
+                self.palm_disabled = True
+        poses = []
+        # Keep searching even if one palm is already tracked. An RTM recovery
+        # seeds the next landmark crop, without changing the existing palm.
+        now = monotonic()
+        if len(fresh) < 2 and (not fresh or now >= self.retry):
+            self.retry = now + 0.26
+            poses = distinct(self.predict(frame))
+            poses = [
+                (p, s)
+                for p, s in poses
+                if not any(
+                    distance(p[0], a[0])
+                    < 0.65 * max(distance(p[0], p[9]), distance(a[0], a[9]))
+                    for a, *_ in fresh
+                )
+            ][: 2 - len(fresh)]
+        else:
+            self.predict.gray = None
+            self.predict.poses = []
         refinements = []
         measured = [s for _, s in poses]
         for index, (p, s) in enumerate(poses):
@@ -148,8 +218,6 @@ class HandPipeline:
             if not self.disabled and np.mean(s) > 0.32:
                 try:
                     if self.model is None:
-                        from extras import World
-
                         self.model = World(self.accelerated)
                     xyz = self.model(frame, p)
                     label = self.model.label
@@ -161,6 +229,12 @@ class HandPipeline:
                     print("3D hands unavailable:", exc, flush=True)
                     self.disabled = True
             refinements.append((xyz, label))
+        if self.palms is not None:
+            self.palms.last.extend(p for p, s in poses if min(s[0], s[9]) > 0.35)
+        for p, s, q, label in fresh:
+            poses.append((p, s))
+            measured.append(s)
+            refinements.append((q, label))
         return self.tracker.update(poses, refinements, measured)
 
 
@@ -206,6 +280,7 @@ class Hands:
                 p, s, now, measured[i] if measured is not None else None
             )
             result.hidden.append(hidden)
+            result.behind.append(np.zeros(21, bool))
             history = track.history
             bits = fingers(p) if s.min() > 0.28 else None
             confidence = np.clip(s[1:].reshape(5, 4).mean(1), 0, 1)
@@ -216,6 +291,9 @@ class Hands:
             if refinements:
                 xyz, label = refinements[i]
                 if xyz is not None and np.isfinite(xyz).all():
+                    from palms import behind
+
+                    result.behind[-1] = behind(p, xyz)
                     prob, valid = digits.scores(xyz, self.profile)
                     supported = valid & (abs(prob - 0.5) > 0.40)
                     if measured is None:
@@ -245,6 +323,13 @@ class Hands:
                                 and abs(prob[j] - 0.5) > 0.48
                             ):
                                 vote[j] = bool(prob[j] > 0.5)
+                        for j in range(1, 5):
+                            if (
+                                result.behind[-1][4 * j + 4]
+                                and valid[j]
+                                and prob[j] < 0.2
+                            ):
+                                vote[j] = False
                         bits = tuple(vote)
             if bits is not None and history and history[-1] is not None:
                 bits = tuple(
@@ -258,6 +343,8 @@ class Hands:
             history.append(bits)
             if bits is not None and len(history) == 3 and None not in history:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
+            sign = single_digit(p, s, result.world.get(len(result)))
+            result.signs.append(sign or gesture(bits))
             result.append((p, s, bits))
             result.ids.append(track.uid)
             result.confidence.append(confidence)
@@ -325,7 +412,7 @@ def load(kind, args):
     from rtmlib import Hand, Wholebody
 
     # Avoid four independent pools each spinning on every Jetson CPU core.
-    model = Wholebody(mode="lightweight") if kind == "body" else Hand()
+    model = Wholebody(mode="performance") if kind == "body" else Hand()
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 2
     opts.inter_op_num_threads = 1

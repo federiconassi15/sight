@@ -49,9 +49,13 @@ def unit(v):
 
 
 def ray(xyz):
-    # Fit the principal direction of the four index joints.
-    axis = np.array([-3, -1, 1, 3]) @ xyz[5:9]
-    return unit(axis)
+    # Long chords are less sensitive to an inaccurate distal joint. Reject
+    # directions which disagree with both proximal and full-finger evidence.
+    chords = xyz[[7, 8, 8, 6]] - xyz[[5, 5, 6, 5]]
+    lengths = np.linalg.norm(chords, axis=1)
+    directions = chords / np.maximum(lengths[:, None], 1e-8)
+    agreement = np.maximum(0, directions @ directions.T).sum(1)
+    return unit((agreement**2 * lengths) @ directions)
 
 
 def extended(xyz):
@@ -193,22 +197,57 @@ def ring(im, pt, obj=None, uncertainty=None):
         )
 
 
-def arrow(im, p, d):
+def beam(im, origin, target):
+    # A thin dashed guide joins the projected cone to the actual hit.
+    step = target - origin
+    length = np.linalg.norm(step)
+    if length < 35:
+        return
+    direction = step / length
+    for start in range(18, int(min(length - 16, 2 * max(im.shape))), 18):
+        cv.line(
+            im,
+            tuple(np.int32(origin + direction * start)),
+            tuple(np.int32(origin + direction * (start + 7))),
+            GOLD,
+            1,
+            cv.LINE_AA,
+        )
+
+
+def arrow(im, p, d, target=None):
+    if target is not None:
+        # Project the 3-D direction in the calibrated display basis. Limit
+        # foreshortening so head-on shots still have a visible direction.
+        delta = target - p
+        if np.linalg.norm(delta) > 4:
+            d = unit(np.r_[unit(delta) * max(0.72, np.linalg.norm(d[:2])), d[2]])
     # Perspective projection of a shaft and cone in camera space.
     u = unit(np.cross(d, [0, 1, 0] if abs(d[1]) < 0.9 else [1, 0, 0]))
     v = np.cross(d, u)
     turns = np.arange(16) * np.pi / 8
-    rim = 0.68 * d + 0.112 * (np.outer(np.cos(turns), u) + np.outer(np.sin(turns), v))
+    rim = 0.59 * d + 0.099 * (np.outer(np.cos(turns), u) + np.outer(np.sin(turns), v))
+
+    length = (
+        95 if target is None else min(115, max(22, np.linalg.norm(target - p) * 0.67))
+    )
 
     def project(q):
-        return np.int32(p + 95 * q[..., :2] / (1 + 0.26 * q[..., 2:]))
+        return np.int32(p + length * q[..., :2] / (1 + 0.26 * q[..., 2:]))
 
     base = project(rim)
     tip = project(d)
-    cv.line(im, tuple(np.int32(p)), tuple(project(0.7 * d)), GOLD, 4)
-    for i in range(len(base)):
+    start, end = tuple(np.int32(p)), tuple(project(0.62 * d))
+    cv.line(im, start, end, INK, 7, cv.LINE_AA)
+    cv.line(im, start, end, GOLD, 4, cv.LINE_AA)
+    hull = cv.convexHull(np.vstack([base, tip]))
+    cv.polylines(im, [hull], True, INK, 3, cv.LINE_AA)
+    for i in np.argsort(-rim[:, 2]):
         cv.fillConvexPoly(
-            im, np.array([base[i - 1], base[i], tip]), (30, 130 + i * 6, 245)
+            im,
+            np.array([base[i - 1], base[i], tip]),
+            (35, int(165 + 65 * np.cos(turns[i])), 250),
+            cv.LINE_AA,
         )
-    cv.polylines(im, [base], True, INK, 1)
+    cv.polylines(im, [base], True, INK, 1, cv.LINE_AA)
     cv.circle(im, tuple(tip), 3, (255, 255, 255) if d[2] < 0 else INK, -1)

@@ -137,6 +137,9 @@ def main(args):
         if kind == "hands":
             model.tracker = vision.Hands()
             model.predict.gray = None
+            if model.palms is not None:
+                model.palms.last = []
+            model.retry = 0
         elif kind == "body":
             model.gray = None
         else:
@@ -189,7 +192,10 @@ def main(args):
                     per_digit[:, 1] += 1
                     if len(hands) == 1 and hands[0][2] is not None:
                         per_digit[:, 0] += np.asarray(hands[0][2]) == expected
-                raw = [vision.fingers(p) for p, _ in models["hands"].predict.poses]
+                # Run RTM independently so the palm path cannot contaminate the baseline.
+                baseline = models["hands"].predict
+                baseline.gray = None
+                raw = [vision.fingers(p) for p, _ in baseline(frame)]
                 rtm += int(
                     bool(raw)
                     and None not in raw

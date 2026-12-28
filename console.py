@@ -20,7 +20,7 @@ from lab import inventory
 from overlay import CYAN, GOLD, INK, MINT, render, tag
 from reader import TextView
 from runtime import Job, pull
-from scene import Scene, inspect_crop, segment
+from scene import Scene, inspect_crop, marking, segment
 from tracking import overlap
 from vision import distance, gesture
 
@@ -45,7 +45,7 @@ class Console:
             pt.HOME / f"lens-{key}.npz"
         )
         self.screen, self.eye = geometry.settings(pt.HOME)
-        self.profiles = [Aim(pt.HOME / f"point-v4-{key}-{i}.npz") for i in (0, 1)]
+        self.profiles = [Aim(pt.HOME / f"point-v5-{key}-{i}.npz") for i in (0, 1)]
         self.side = 1
         self.aim = self.profiles[self.side]
         self.direct = False
@@ -58,6 +58,8 @@ class Console:
         self.target_uid = None
         self.hand_ids = []
         self.point_uid = None
+        self.switch_side = None
+        self.switch_since = 0
         self.last_aim_time = -1
         self.accelerated = gpu.use_gpu(args) if hasattr(args, "cpu") else False
         self.catalog = products.Catalog(self.accelerated)
@@ -126,8 +128,14 @@ class Console:
             )
             if known:
                 return o, (known, "Local visual match " + self.catalog.previous)
-            detail, evidence = inspect_crop(image, self.args.llama)
-            if o and not detail and not self.hot:
+            views = [frames[0], frames[-1]] if len(frames) >= 3 else []
+            detail, evidence = inspect_crop(image, self.args.llama, views)
+            if (
+                o
+                and not marking(detail)
+                and not evidence.startswith("Conflicting")
+                and not self.hot
+            ):
                 brand = self.catalog.suggest(image)
                 if brand:
                     evidence = f"Possible {brand} logo / " + evidence
@@ -559,13 +567,17 @@ class Console:
             if i < len(hidden) and hidden[i][[0, 5, 6, 7, 8]].any():
                 continue
             xyz = world.get(i)
-            pointing = gesture(bits) == "Pointing"
+            signs = getattr(hands, "signs", [])
+            sign = signs[i] if i < len(signs) else gesture(bits)
+            if sign == "Middle finger":
+                continue
+            pointing = sign == "Pointing"
             if (
                 xyz is None
                 and pointing
                 and self.aim_only
                 and not calibrating
-                and (self.direct or not self.aim.compatible(size))
+                and self.direct
             ):
                 candidates.append((p, None, i))
                 continue
@@ -585,10 +597,17 @@ class Console:
         if candidates:
             self.aiming = True
             if self.last_wrist is not None and stamp - self.last_ray < 0.23:
-                candidates.sort(key=lambda pair: distance(pair[0][0], self.last_wrist))
+                candidates.sort(
+                    key=lambda pair: (
+                        pair[2] >= len(self.hand_ids)
+                        or self.hand_ids[pair[2]] != self.point_uid,
+                        distance(pair[0][0], self.last_wrist),
+                    )
+                )
             p, xyz, idx = candidates[0]
             uid = self.hand_ids[idx] if idx < len(self.hand_ids) else None
             if uid != self.point_uid:
+                self.switch_side = None
                 self.aim.reset()
                 self.point_uid = uid
             arm = geometry.match_arm(p, self.arm_poses)
@@ -599,7 +618,23 @@ class Console:
                 and not self.aim.testing
             ):
                 side = arm[1]
-                if side != self.side and (not calibrating or not self.aim.samples):
+                if side != self.switch_side:
+                    self.switch_since = stamp
+                    self.switch_side = side
+                # A momentary crossed arm must never replace a calibrated profile.
+                switch = (
+                    calibrating
+                    and not self.aim.samples
+                    or (
+                        not calibrating
+                        and stamp - self.switch_since > 0.25
+                        and (
+                            self.profiles[side].compatible(size)
+                            or not self.aim.compatible(size)
+                        )
+                    )
+                )
+                if side != self.side and switch:
                     if calibrating:
                         self.aim.start()
                     self.side = side
@@ -625,13 +660,9 @@ class Console:
                 self.aim.reset()
             self.last_wrist, self.last_ray = p[0], stamp
             d = pt.ray(xyz) if xyz is not None else np.array([0.0, 0.0, -1.0])
-            if (
-                not calibrating
-                and not self.direct
-                and (not self.aim_only or self.aim.compatible(size))
-            ):
-                pt.arrow(im, p[8], d)
-            if self.aim_only or calibrating:
+            approximate = not self.direct and not self.aim.compatible(size)
+            lateral = approximate and d[2] > -0.28 and np.linalg.norm(d[:2]) > 0.42
+            if (self.aim_only and not lateral) or calibrating:
                 physical = (
                     geometry.screen_ray(p, d, size, self.screen, self.lens.params)
                     if self.screen is not None
@@ -642,10 +673,10 @@ class Console:
                 self.last_aim_time = stamp
                 if not calibrating:
                     focus = pt.target(objects, pos, self.focus)
-                    if self.direct or not self.aim.compatible(size):
-                        self.caption = (
-                            "Fingertip cursor   P calibrates natural pointing"
-                        )
+                    if approximate:
+                        self.caption = "Estimated screen ray   P calibrates"
+                    elif self.direct:
+                        self.caption = "J returns to 3D pointing"
             else:
                 ahead = [
                     o
@@ -663,6 +694,15 @@ class Console:
                 focus, pos = geometry.depth_hit(depth, p[8], d, size, ahead)
                 if focus is None:
                     focus, pos = pt.side_hit(ahead, p[8], d)
+                if pos is None and np.linalg.norm(d[:2]) > 0.1:
+                    pos = p[8] + pt.unit(d[:2]) * max(100, 2.4 * distance(p[0], p[9]))
+                    self.caption = "Side ray   No object hit"
+            if not calibrating and not self.direct:
+                if pos is not None:
+                    if np.any(pos < 0) or np.any(pos >= size):
+                        self.caption = "Outside view   P calibrates screen aim"
+                    pt.beam(im, p[8], pos)
+                pt.arrow(im, p[8], d, pos)
             if (
                 pos is not None
                 and not calibrating
@@ -751,7 +791,9 @@ class Console:
             _, (o, (detail, text)) = self.read.result
             self.read.result = None
             if o in items and o.evidence != "User correction":
-                o.detail, o.evidence = detail, text
+                if detail and (not marking(o.detail) or marking(detail)):
+                    o.detail = detail
+                o.evidence = text
             if o is None or self.focus is o:
                 self.message = f"{detail or 'Scan'} / {text}"
         scan = self.flags[6]
@@ -771,7 +813,8 @@ class Console:
                     obj.scanned = now
             if (
                 scan
-                and now - obj.checked > 7
+                and now - obj.checked > (7 if marking(obj.detail) else 2.5)
+                and obj.evidence != "User correction"
                 and len(obj.votes) >= 3
                 and not self.hot
                 and not self.learning.busy

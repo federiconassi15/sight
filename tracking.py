@@ -33,6 +33,7 @@ class TrackedPose:
         self.limit = limit
         self.gray = None
         self.poses = []
+        self.boxes = []
         self.steps = 0
         self.last = 0
 
@@ -44,6 +45,43 @@ class TrackedPose:
             else None
         )
         updated = []
+        if self.limit == 3 and gray is not None:
+            # Body crops live only in this worker. Refresh neural joints on
+            # every update rather than propagating hands/face with optical flow.
+            if (
+                self.gray is None
+                or not len(self.boxes)
+                or self.steps >= 3
+                or now - self.last > 0.17
+                or self.gray.shape != gray.shape
+            ):
+                self.boxes = self.model.det_model(frame)[: self.limit]
+                self.steps = 0
+                self.last = now
+            self.gray = gray
+            self.steps += 1
+            self.poses = (
+                list(zip(*self.model.pose_model(frame, bboxes=self.boxes)))
+                if len(self.boxes)
+                else []
+            )
+            self.poses = [
+                (p, np.clip(s / 6 if np.max(s) > 2 else s, 0, 1)) for p, s in self.poses
+            ]
+            # A large hand can trigger a person proposal with only a wrist and
+            # elbow. Require evidence outside the arms before emitting a body.
+            self.poses = [
+                (p, s)
+                for p, s in self.poses
+                if np.isfinite(p).all()
+                and (
+                    np.sum(s[:7] > 0.35) >= 3
+                    or np.sum(s[[5, 6, 11, 12, 13, 14]] > 0.35) >= 3
+                )
+            ]
+            if not self.poses or any(np.sum(s[:17] > 0.35) < 5 for _, s in self.poses):
+                self.steps = 3
+            return self.poses
         if (
             self.gray is not None
             and gray.shape == self.gray.shape

@@ -10,10 +10,15 @@ import numpy as np
 
 ROOT = Path.home() / ".cache" / "sight"
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+PALM = "palm_detection_mediapipe_2023feb.onnx"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
 CLIP_URL = "https://huggingface.co/Xenova/mobileclip_s0/resolve/757d59c9c6870a76a4b0306f05f5061bca15c39f/"
 MODELS = {
+    PALM: (
+        ZOO + "palm_detection_mediapipe/" + PALM,
+        "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c",
+    ),
     "mobileclip-LICENSE": (
         CLIP_URL + "LICENSE",
         "18e4e6b95d7272051fabdad125ba0467549c181ef20b7fa0eafbac3825471483",
@@ -187,9 +192,9 @@ class World:
         self.retry_after = 0
 
     @staticmethod
-    def crop(frame, p, pixels=False):
+    def crop(frame, p, pixels=False, initial=False):
         # Rotate the crop so fingers point up, then undo the rotation on all world landmarks.
-        x, y = p[9] - p[0]
+        x, y = p[2 if initial else 9] - p[0]
         radius = np.hypot(x, y)
         if radius < 9:
             return None
@@ -197,6 +202,9 @@ class World:
         local = p @ rotation.T
         scale = 224 / max(32, 1.52 * np.ptp(local, axis=0).max())
         center = (local.max(0) + local.min(0)) / 2
+        if initial:
+            center[1] -= 0.4 * np.ptp(local[:, 1])
+            scale = 224 / max(32, 3 * np.ptp(local, axis=0).max())
         matrix = np.column_stack((rotation * scale, 112 - center * scale))
         if scale < 0.7:
             crop = cv.resize(
@@ -213,9 +221,12 @@ class World:
         )
         return tensor, rotation, local, center, scale
 
-    def __call__(self, frame, p):
+    def __call__(self, frame, p, initial=False):
         data = self.crop(
-            frame, p, self.engine is not None and self.engine.key == "hand3d-pixels"
+            frame,
+            p,
+            self.engine is not None and self.engine.key == "hand3d-pixels",
+            initial,
         )
         if data is None:
             return None
@@ -250,10 +261,11 @@ class World:
             or not np.isfinite(raw).all()
         ):
             return None
-        delta = raw.reshape(-1, 3)[:, :2] - (local - center) * scale - 112
-        if np.median(np.linalg.norm(delta, axis=1)) > 36:
+        predicted = (raw.reshape(-1, 3)[:, :2] - 112) / scale + center
+        anchors = predicted[[0, 5, 9, 13, 17, 1, 2]] if initial else predicted
+        if np.median(np.linalg.norm(anchors - local, axis=1)) * scale > 42:
             return None
-        self.refined = p + (delta @ rotation) / scale
+        self.refined = predicted @ rotation
         self.confidence = float(conf.item())
         xyz = world.reshape(-1, 3).copy()
         xyz[:, :2] = xyz[:, :2] @ rotation

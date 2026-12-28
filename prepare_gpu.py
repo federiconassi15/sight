@@ -113,12 +113,29 @@ def export(key, path):
             )
             result = boxes_only(onnx.load(filename), size)
     else:
+        import onnxruntime as ort
+
+        ort.disable_telemetry_events()
         from rtmlib import Hand, Wholebody
         from rtmlib.tools.file import download_checkpoint
 
         kind, part = key.split("-")
         cls = Hand if kind == "hands" else Wholebody
-        filename = download_checkpoint(cls.MODE["lightweight"][part])
+        filename = download_checkpoint(
+            cls.MODE["performance" if kind == "body" else "lightweight"][part]
+        )
+        if kind == "body":
+            import hashlib
+
+            expected = {
+                "det": "3dea6513388889f0fff4b77bf7a26013600321b9eb9ceb0e9a400a82572f5f23",
+                "pose": "bd033156e5104c4f5d2edfe0453e02661e30a2f3da453ec93c8764d561b83054",
+            }
+            if (
+                hashlib.sha256(Path(filename).read_bytes()).hexdigest()
+                != expected[part]
+            ):
+                raise ValueError("Unexpected body weights: " + filename)
         result = onnx.load(filename)
         if part == "det":
             result = raw_detector(result)
@@ -228,9 +245,10 @@ def optional_hand():
 def optional_plans():
     import hashlib
 
-    from extras import FACE, MODELS, ROOT
+    from extras import FACE, MODELS, PALM, ROOT
 
     for key, file in [
+        ("palm", PALM),
         ("coco", "yolo26n-seg.onnx"),
         ("clip", "clip-image.onnx"),
         ("descriptor", "mobile.onnx"),

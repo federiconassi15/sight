@@ -61,13 +61,15 @@ def skeleton(im, p, s, links, color, hidden=None):
                 tuple(points[i]),
                 tuple(points[j]),
                 CYAN if inferred else color,
-                1 if inferred else 2,
+                3 if inferred else 2,
                 cv.LINE_AA,
             )
-    for pt, score in zip(points, s):
+    for k, (pt, score) in enumerate(zip(points, s)):
         if score > 0.32:
             cv.circle(im, tuple(pt), 4, INK, -1, cv.LINE_AA)
             cv.circle(im, tuple(pt), 3, WHITE, -1, cv.LINE_AA)
+            if hidden is not None and hidden[k]:
+                cv.circle(im, tuple(pt), 5, CYAN, 2, cv.LINE_AA)
 
 
 def render(frame, data, status, fps, note=""):
@@ -91,6 +93,9 @@ def render(frame, data, status, fps, note=""):
     hands = data.get("hands", [])
     for i, (p, s, bits) in enumerate(hands):
         hidden = hands.hidden[i] if i < len(getattr(hands, "hidden", [])) else None
+        behind = hands.behind[i] if i < len(getattr(hands, "behind", [])) else None
+        if behind is not None and behind.any():
+            hidden = behind if hidden is None else hidden | behind
         skeleton(im, p, s, HAND, GOLD, hidden)
         side = "Hand"
         if wrists:
@@ -98,10 +103,13 @@ def render(frame, data, status, fps, note=""):
             if distance(p[0], nearest[0]) < max(45, distance(p[0], p[9])):
                 side = nearest[1]
                 wrists = [w for w in wrists if w is not nearest]
-        label = "?" if bits is None else f"{sum(bits)} {gesture(bits)}"
+        sign = hands.signs[i] if i < len(getattr(hands, "signs", [])) else gesture(bits)
+        label = ("?" if bits is None else str(sum(bits))) + " " + sign
         if hidden is not None and hidden.any() and bits is not None:
             label = "~" + label
-        tag(im, *p[0], f"{side}  {label}".strip(), GOLD, INK, 0.65)
+        # Keep the wrist label away from the curled digits and palm.
+        y = int(p[:, 1].max() + 5 if p[0, 1] > p[9, 1] else p[:, 1].min() - 32)
+        tag(im, p[0, 0], y, f"{side}  {label}".strip(), GOLD, INK, 0.65)
     count = total(hands)
     if "hands" in data:
         value = str(count) if count is not None else ("?" if hands else "--")

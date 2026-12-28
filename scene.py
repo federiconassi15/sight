@@ -84,7 +84,7 @@ def read_crop(crop):
         evidence.extend(code.text[:60] for code in zxingcpp.read_barcodes(crop)[:2])
     except ImportError:
         pass
-    if not marking(evidence[0]) and shutil.which("tesseract"):
+    if not any(c.isdigit() for c in marking(evidence[0])) and shutil.which("tesseract"):
         gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
         scale = min(3, 1100 / max(gray.shape))
         image = cv.resize(gray, None, fx=scale, fy=scale, interpolation=cv.INTER_CUBIC)
@@ -178,25 +178,96 @@ def specific(answer, text):
 
 
 def marking(text):
-    """Recognize common desk equipment markings even with no VLM running."""
+    """Match printed brands, model codes and families without treating voltages as models."""
+    from products import BRANDS
+
+    names = BRANDS + [
+        "Logi",
+        "Panasonic",
+        "Xerox",
+        "Fujitsu",
+        "Nothing",
+        "Realme",
+        "Motorola",
+        "ViewSonic",
+        "ASRock",
+        "SteelSeries",
+        "BOSE",
+        "BenQ",
+        "Brother",
+        "AOC",
+        "Toshiba",
+        "Dyson",
+        "EPSON",
+        "Xiaomi",
+        "Olympus",
+        "Bambu Lab",
+        "Fujifilm",
+        "Beyerdynamic",
+        "UGREEN",
+        "Keychron",
+        "Insta360",
+        "DJI",
+        "Adafruit",
+        "Elgato",
+        "Prusa",
+        "Netac",
+        "OnePlus",
+        "Alienware",
+        "HyperX",
+    ]
     brand = re.search(
-        r"\b(Logitech|Logi|Sony|Dell|HP|Lenovo|Apple|Samsung|ASUS|Acer|NVIDIA|Intel|Canon|Nikon|Microsoft|Razer|Anker|Google|JBL|Raspberry Pi|Espressif|Arduino|Corsair|SanDisk|Kingston|Xiaomi|Nintendo|Panasonic|Philips|Bose|Huawei)\b",
-        text,
-        re.IGNORECASE,
+        r"\b(?:" + "|".join(re.escape(n) for n in names) + r")\b", text, re.IGNORECASE
     )
     if not brand:
         return ""
-    model = re.search(
-        r"\b(?=[A-Z0-9-]*[0-9])(?=[A-Z0-9-]*[A-Z])[A-Z0-9][A-Z0-9-]{2,17}\b",
-        text,
+    remaining = text[brand.end() :] + " " + text[: brand.start()]
+    family = re.search(
+        r"\b(?:MX\s+(?:Master|Keys|Anywhere)|ThinkPad|EliteBook|Latitude|Galaxy|Pixel|iPhone|MacBook|Surface|GeForce|Jetson|EOS|ROG|Steam Deck|Raspberry Pi)(?:\s+(?:Pro|Plus|Ultra|Air|Max|Mini|Orin|Nano|Super|RTX|[A-Z]?\d{1,4}[A-Z]{0,2})){0,4}\b",
+        remaining,
         re.IGNORECASE,
     )
-    return brand[0] + (" " + model[0] if model else "")
+    if family:
+        return brand[0] + " " + family[0]
+    for code in re.findall(r"\b[A-Z0-9][A-Z0-9-]{2,20}\b", remaining, re.IGNORECASE):
+        if not any(c.isdigit() for c in code) or not any(c.isalpha() for c in code):
+            continue
+        if re.fullmatch(
+            r"(?:USB|HDMI|WIFI|CAT)\d+|\d+(?:V|W|A|MAH|MP|K|HZ|MHZ|GHZ|GB|TB|MB|FPS|P|WATTS|MM|CM|MA|VAC|VDC)",
+            code,
+            re.IGNORECASE,
+        ):
+            continue
+        return brand[0] + " " + code
+    return brand[0]
 
 
-def inspect_crop(crop, llama):
+def inspect_crop(crop, llama, views=()):
     text = read_crop(crop)
+    readings = [text]
+    for v in views:
+        if v.size and min(v.shape[:2]) >= 32:
+            readings.append(neural_text(v))
     visible = marking(text)
+    labels = [marking(v) for v in readings]
+    labels = [v for v in labels if v]
+    if labels:
+        from collections import Counter
+
+        brands = Counter(v.split()[0].lower() for v in labels)
+        top = brands.most_common()
+        if len(top) > 1 and top[0][1] == top[1][1]:
+            return "", "Conflicting brands / show the label"
+        matching = [v for v in labels if v.split()[0].lower() == top[0][0]]
+        candidates = Counter(v.lower() for v in matching if any(c.isdigit() for c in v))
+        if candidates:
+            ranked = candidates.most_common()
+            if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+                return matching[0].split()[0], "Conflicting models / show the label"
+            visible = next(v for v in matching if v.lower() == ranked[0][0])
+        else:
+            visible = max(matching, key=len)
+        text = " / ".join(dict.fromkeys(v for v in readings if v))[:170]
     if visible and any(c.isdigit() for c in visible):
         return visible, text
     try:
@@ -206,9 +277,7 @@ def inspect_crop(crop, llama):
             result = visible + " " + result
         return result.strip(), text or "No verified markings"
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
-        return marking(
-            text
-        ), text or "No readable text / local vision server unavailable"
+        return visible, text or "No readable text / local vision server unavailable"
 
 
 @dataclass(eq=False)
@@ -284,6 +353,9 @@ class Scene:
                 o.velocity = dy / max(0.01, stamp - o.seen)
                 if np.hypot(dx, dy) > 12 and not o.held and o.event != "moved":
                     self.log(o, "moved")
+                if overlap(box, o.box) < 0.48 and label != o.label:
+                    o.detail = o.evidence = ""
+                    o.checked = -100
                 if (
                     overlap(box, o.box) < 0.75
                     or stamp - getattr(o, "scanned", -1) > 0.65
@@ -299,8 +371,9 @@ class Scene:
             for word, conf in o.votes:
                 votes[word] += conf**2
             winner = max(votes, key=votes.get)
-            if winner != o.label:
-                o.detail = o.evidence = ""
+            if winner != o.label and o.evidence != "User correction":
+                if not marking(o.detail):
+                    o.detail = o.evidence = ""
                 o.checked = -100
             o.label = winner
             o.score = max(v for k, v in o.votes if k == winner)

@@ -21,6 +21,8 @@ EXTRA = {
 
 
 def input_shape(key):
+    if key == "palm":
+        return (1, 192, 192, 3)
     if key in EXTRA:
         return (1, 3, *EXTRA[key])
     return (1, 224, 224, 3) if key.startswith("hand3d") else (1, 3, *SHAPES[key])
@@ -29,8 +31,8 @@ def input_shape(key):
 SHAPES = {
     "hands-det": (320, 320),
     "hands-pose": (256, 256),
-    "body-det": (416, 416),
-    "body-pose": (256, 192),
+    "body-det": (640, 640),
+    "body-pose": (384, 288),
     "objects-512": (512, 512),
     "objects-640": (640, 640),
 }
@@ -51,6 +53,8 @@ def use_gpu(args):
 def engine_path(key):
     import tensorrt as trt
 
+    if key.startswith("body-"):
+        key = "xl384-" + key
     return CACHE / f"{key}-{trt.__version__}.engine"
 
 
@@ -97,7 +101,12 @@ class Engine:
         self.ptr = {}
         self.shared = {}
         check(self.cuda.cudaSetDevice(0))
-        check(self.cuda.cudaStreamCreate(ct.byref(self.stream)))
+        low, high = ct.c_int(), ct.c_int()
+        check(self.cuda.cudaDeviceGetStreamPriorityRange(ct.byref(low), ct.byref(high)))
+        priority = high.value if key.startswith(("hand", "palm")) else low.value
+        check(
+            self.cuda.cudaStreamCreateWithPriority(ct.byref(self.stream), 1, priority)
+        )
         self.logger = trt.Logger(trt.Logger.WARNING)
         self.runtime = trt.Runtime(self.logger)
         self.engine = self.runtime.deserialize_cuda_engine(
@@ -323,11 +332,15 @@ def pose_models(kind):
     """Reuse RTMLib coordinate transforms without allocating ORT sessions."""
     from types import SimpleNamespace
 
+    detector_engine = Engine(kind + "-det")
+    import onnxruntime as ort
+
+    ort.disable_telemetry_events()
     from rtmlib.tools import YOLOX, RTMDet, RTMPose
 
     class Detector:
         def __init__(self):
-            self.engine = Engine(kind + "-det")
+            self.engine = detector_engine
             self.model_input_size = SHAPES[kind + "-det"][::-1]
             self.mean = (103.53, 116.28, 123.675)
             self.std = (57.375, 57.12, 58.395)
