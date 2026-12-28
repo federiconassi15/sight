@@ -41,6 +41,12 @@ def side_width(height):
     return round(height * SIDE)
 
 
+def inside(im, spot):
+    """Whether a spot lies in the picture."""
+    h, w = im.shape[:2]
+    return spot is not None and 0 <= spot[0] < w and 0 <= spot[1] < h
+
+
 def measure(msg, scale):
     return cv.getTextSize(msg, 0, scale, 1)[0][0]
 
@@ -183,7 +189,7 @@ class View:
         elif self.start is not None:
             start, end = self.start.value, self.end.value
         strength = self.line.update(aim is not None, now)
-        reached = aim is not None and aim[1] is not None
+        reached = aim is not None and inside(im, aim[1])
         found = self.box_fade.update(focus is not None, now)
         if focus is not None:
             if (
@@ -252,14 +258,15 @@ class View:
     def settle(self, state, now):
         """Replace the raw readings by the steady ones that are shown."""
         # Name and explanation change together, so they never contradict each other.
-        title, hint = self.answer.update(
-            (state["title"], state["hint"]), now, state["title"] is None
-        )
         away = state["away"]
+        hint = state["hint"] if away is None else None
+        title, hint = self.answer.update(
+            (state["title"], hint), now, state["title"] is None
+        )
         # The distance moves in steps, so its digits do not flicker.
         if away is not None and (self.away is None or abs(self.away - away) > 0.15):
             self.away = away
-        if title not in (None, UNKNOWN) and self.away is not None:
+        if hint is None:
             hint = f"about {self.away:.1f} m from the camera"
         fps = state["fps"]
         if fps is not None and (self.fps is None or abs(self.fps - fps) > 1.2):

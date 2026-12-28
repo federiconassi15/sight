@@ -55,6 +55,60 @@ class ViewTests(unittest.TestCase):
             value = glide.update([800, 500], (100 + k) / 24)
         self.assertLess(np.linalg.norm(value - [800, 500]), 40)
 
+    def shown(self, ui, at=0.0, **data):
+        """What the panel says once everything has settled."""
+        told = {}
+        ui.view.panel = lambda out, flags, state: told.update(state)
+        for k in range(40):
+            ui.show(np.zeros((480, 640, 3), np.uint8), [], at + k * 0.04, **data)
+        return told
+
+    def test_distance_belongs_to_the_object_that_was_measured(self):
+        ui = Console(SimpleNamespace())
+        ui.aiming, ui.pointer = True, (np.zeros(2), np.ones(2), np.ones(3))
+        ui.focus, ui.away = Item(1, (9, 9, 99, 99), "cup", 0.9, 1), 2.0
+        self.assertEqual(self.shown(ui)["hint"], "about 2.0 m from the camera")
+        # On the screen nothing is measured.
+        ui.focus, ui.away = Item(2, (9, 9, 99, 99), "book", 0.9, 1), None
+        told = self.shown(ui, 2)
+        self.assertEqual((told["title"], told["hint"]), ("book", ""))
+        ui.pin, ui.aiming, ui.pointer = ui.focus, False, None
+        self.assertEqual(self.shown(ui, 4)["hint"], "Locked, C releases")
+
+    def test_unreadable_finger_is_explained(self):
+        ui = Console(SimpleNamespace())
+        ui.caption = "Show wrist and index finger clearly"
+        self.assertEqual(self.shown(ui)["hint"], ui.caption)
+        ui.caption = ""
+        self.assertEqual(self.shown(ui, 2)["hint"], "Point at something")
+
+    def test_setup_views_do_not_keep_an_old_target(self):
+        frame = np.zeros((480, 640, 3), np.uint8)
+        for view in ("lens", "editor"):
+            ui = Console(SimpleNamespace())
+            ui.focus = Item(1, (9, 9, 99, 99), "cup", 0.9, 1)
+            ui.pointer, ui.away = (np.zeros(2), np.ones(2), np.ones(3)), 2.0
+            if view == "lens":
+                ui.lens.active = True
+            else:
+                ui.editor = "screen"
+            for k in range(40):
+                ui.draw(frame, {}, "", 24, 1 + k * 0.04, 1 + k * 0.04)
+            ui.lens.active = False
+            self.assertEqual(ui.view.answer.value[0], None, view)
+
+    def test_screen_aim_outside_the_picture_has_no_target_mark(self):
+        ui = Console(SimpleNamespace())
+        ui.aiming, ui.caption = True, "Pointing outside the video"
+        ui.pointer = np.array([300.0, 200.0]), np.array([900.0, 200.0]), np.ones(3)
+        told = self.shown(ui)
+        self.assertEqual((told["title"], told["hint"]), (None, ui.caption))
+        im = np.zeros((480, 640, 3), np.uint8)
+        for k in range(20):
+            im[:] = 0
+            ui.view.pointer(im, ui.pointer, None, k * 0.04)
+        self.assertEqual(im[185:195, 600:].max(), 0)
+
     def test_layout_never_shifts(self):
         ui = Console(SimpleNamespace())
         im = np.zeros((720, 960, 3), np.uint8)

@@ -16,7 +16,7 @@ import people
 import pointing as pt
 import posture
 from aim import Aim
-from display import LABELS, UNKNOWN, View, boxes, side_width
+from display import LABELS, UNKNOWN, View, boxes, inside, side_width
 from motion import Motion
 from overlay import CYAN, GOLD, INK, MINT, tag
 from palms import attach, palm_span
@@ -844,6 +844,9 @@ class Console:
 
     def draw(self, frame, data, status, fps, stamp, now):
         self.frame = frame
+        if self.editor is not None or self.lens.active:
+            self.focus = self.pointer = self.away = None
+            self.caption = ""
         if self.editor is not None:
             tip = "mm   Width Height CameraX CameraY TipDistance Eye(left/right)"
             view = frame.copy()
@@ -883,6 +886,7 @@ class Console:
                     (self.hand_stamp, self.hand_ids[0], self.open_pose)
                 )
         if self.aim.samples is not None:
+            self.pointer = self.away = None
             im = frame.copy()
             self.point(im, data.get("hands", []), world, now)
             info = "Space on green   Backspace repeats   P cancels"
@@ -937,17 +941,16 @@ class Console:
     def show(self, im, lines, now, hands=(), body=None, fps=None, loud=True):
         """Put the picture and the panel together."""
         focus, pointer = self.focus, self.pointer
-        title = None
+        title, hint = None, self.caption or "Point at something"
         if focus is not None:
             title = focus.name
-        elif pointer is not None and pointer[1] is not None:
+            hint = "Locked, C releases" if focus is self.pin else ""
+        elif pointer is not None and inside(im, pointer[1]):
             title = UNKNOWN
         state = {
             "fps": fps,
             "title": title,
-            "hint": ("" if focus is not None else self.caption)
-            if self.aiming
-            else "Point at something",
+            "hint": hint,
             "away": self.away and round(float(self.away), 1),
             "hands": self.view.fingers(hands, body, now),
             "lines": [line for line in lines if line],
