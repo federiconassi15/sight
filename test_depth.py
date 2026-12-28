@@ -173,6 +173,18 @@ class WordTests(unittest.TestCase):
         self.assertEqual([r[1] for r in found(255 - frame)], ["shelf"])
 
 
+class HipTests(unittest.TestCase):
+    def test_hand_on_the_hip_is_at_rest_and_pointing_low_is_not(self):
+        p, s = np.zeros((17, 2)), np.ones(17)
+        p[[5, 6, 11, 12]] = (400, 200), (200, 200), (380, 500), (220, 500)
+        p[7], p[9] = (560, 230), (720, 240)  # Stretched out.
+        p[8], p[10] = (80, 360), (190, 490)  # On the hip.
+        rest = [arm[5] for arm in vision.forearms([(p, s)])]
+        self.assertEqual(rest, [False, True])
+        p[8], p[10] = (215, 350), (190, 490)  # Hanging beside the body.
+        self.assertFalse(vision.forearms([(p, s)])[1][5])
+
+
 class NameTests(unittest.TestCase):
     def test_similar_words_do_not_take_turns(self):
         scene = Scene()

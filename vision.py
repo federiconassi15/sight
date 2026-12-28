@@ -6,6 +6,7 @@ import numpy as np
 
 import acceleration as gpu
 import digits
+from palms import attach, behind, palm_span
 from tracking import Objects, SteadyBody, TrackedPose
 
 SURE_FINGER = 0.2  # Distance from 0.5 at which the trained finger score decides.
@@ -367,8 +368,6 @@ class Hands:
                 xyz, label, *extra = refinements[i]
                 ray, straight = (extra[0] if extra else None) or (None, None)
                 if xyz is not None and np.isfinite(xyz).all():
-                    from palms import behind, palm_span
-
                     xyz = track.smooth(xyz, visible, now)
                     result.behind[-1] = behind(p, xyz)
                     # Image angles are meaningless on a foreshortened palm.
@@ -433,14 +432,20 @@ class Hands:
             lone = single_digit(p, s, result.world.get(len(result)))
             sign = name_sign(bits, lone)
             stretched = reaching(p, s, arms)
+            arm = attach(p, arms)
+            # A hand on the hip or with a hidden index finger cannot point.
+            unable = (
+                (arm is not None and len(arm) > 5 and arm[5])
+                or result.behind[-1][8]
+                or (occluded[1] and not supported[1])
+            )
             if straight is None and stretched:
                 straight = np.zeros(4)
             if straight is not None and sign != "Middle finger":
                 if stretched:
                     # Fingers held together behind the index finger still point.
                     straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
-                if result.behind[-1][8] or occluded[1] and not supported[1]:
-                    # A hidden index finger, as on a hip, cannot point.
+                if unable:
                     straight = np.r_[0.0, straight[1:]]
                 if track.points(straight, now):
                     sign = "Pointing"
@@ -448,6 +453,8 @@ class Hands:
                         bits = (bits[0], True, False, False, False)
                 elif sign == "Pointing" and straight[0] < 0.5:
                     sign = gesture(bits)
+            if unable and sign == "Pointing":
+                sign = ""
             result.signs.append(sign)
             result.append((p, s, bits))
             result.ids.append(track.uid)
@@ -458,8 +465,6 @@ class Hands:
 
 def reaching(p, s, arms):
     """Whether an outstretched arm points with a hand that is seen from its edge."""
-    from palms import attach, palm_span
-
     span = palm_span(p)
     finger = p[8] - p[5]
     long = np.linalg.norm(finger)
@@ -484,8 +489,20 @@ def reaching(p, s, arms):
     return bool(straight > limit and finger @ fore > 0.75 * long * size)
 
 
+def at_hip(p, side, trunk):
+    """Whether a hand rests on the hip, with the elbow out to the side."""
+    wrist, elbow, hip = p[9 + side], p[7 + side], p[11 + side]
+    middle = (p[11][0] + p[12][0]) / 2
+    out = abs(elbow[0] - middle) - abs(wrist[0] - middle)
+    return bool(
+        np.linalg.norm(wrist - hip) < 0.35 * trunk
+        and np.linalg.norm(wrist - elbow) > 0.3 * trunk
+        and out > 0.15 * trunk
+    )
+
+
 def forearms(poses):
-    """Wrist, elbow, body size, shoulder and torso length of every visible arm."""
+    """Wrist, elbow, body size, shoulder, torso length, at rest for every visible arm."""
     found = []
     for p, s in poses:
         torso = p[5:13][s[5:13] > 0.35]
@@ -497,7 +514,8 @@ def forearms(poses):
             if min(s[7 + i], s[9 + i]) > 0.4:
                 shoulder = p[5 + i].astype(float) if s[5 + i] > 0.4 else None
                 wrist, elbow = p[9 + i].astype(float), p[7 + i].astype(float)
-                found.append((wrist, elbow, size, shoulder, trunk))
+                rests = trunk is not None and at_hip(p, i, trunk)
+                found.append((wrist, elbow, size, shoulder, trunk, rests))
     return found[:4]
 
 
