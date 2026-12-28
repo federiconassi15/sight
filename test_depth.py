@@ -1,17 +1,22 @@
 """Pointing at real objects with depth, trained 3D correction and steady fists."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 
+import autocal
 import depth
 import digits
+import geometry
 import hand3d
+import vision
 from console import Console
 from extras import World
-from palms import palm_span, same_hand
+from palms import Palms, arm_view, palm_span, same_hand
 from scene import Item
 from test_sight import pose
 from vision import HandFrames
@@ -19,49 +24,85 @@ from vision import HandFrames
 SIZE = np.array([1280, 720])
 
 
-def item(index, center, z, half=0.15):
-    """An object of known size placed in camera meters."""
-    x, y = np.array(center) / z * 1280 + SIZE / 2
-    r = half / z * 1280
-    o = Item(index, tuple(map(int, (x - r, y - r, x + r, y + r))), "cup", 0.9, 1)
-    o.votes.extend([("cup", 0.9)] * 3)
-    o.depth = z
-    return o
+def room(objects=(), wall=4.0):
+    """Depth map of a wall with boxes (x, y, right, bottom, distance) before it."""
+    result = np.full((216, 384), wall, np.float32)
+    items = []
+    for i, (x, y, r, b, z) in enumerate(objects):
+        result[int(y * 0.3) : int(b * 0.3), int(x * 0.3) : int(r * 0.3)] = z
+        o = Item(i + 1, (x, y, r, b), "cup", 0.9, 1)
+        o.votes.extend([("cup", 0.9)] * 3)
+        items.append(o)
+    return result, items
+
+
+def look(depths, items, tip, ray):
+    spots, _ = depth.land(depths, np.array(tip), depth.bundle(np.array(ray)), SIZE)
+    return depth.Sight3D().update(1.0, items, spots, SIZE)
 
 
 class RoomTests(unittest.TestCase):
-    def test_sideways_finger_ignores_far_object_behind_it(self):
-        tip = np.array([-0.1, 0.0, 0.4])
-        sideways = np.array([1.0, 0.0, 0.0])
-        # In the flat picture the finger points exactly at this object 5 m away.
-        far = item(1, (0.6, 0.0), 5.0)
-        self.assertEqual(depth.hit([far], tip, sideways, SIZE), (None, None))
-        near = item(2, (0.15, 0.0), 0.42, 0.05)
-        self.assertIs(depth.hit([far, near], tip, sideways, SIZE)[0], near)
+    def test_sideways_finger_selects_nothing_behind_it(self):
+        # Seen flat, the finger runs straight through this object on the wall.
+        depths, items = room([(800, 300, 900, 420, 3.9)])
+        found, spot = look(depths, items, (-0.1, 0.0, 1.5), (1.0, 0.0, 0.0))
+        self.assertIsNone(found)
+        self.assertIsNone(spot)
 
-    def test_finger_into_the_room_reaches_far_object(self):
-        tip = np.array([-0.1, 0.0, 0.4])
-        far, other = item(1, (0.6, 0.0), 5.0), item(2, (-1.5, 0.0), 4.0)
-        ray = np.array([0.6, 0.0, 5.0]) - tip
-        found, spot = depth.hit([other, far], tip, ray, SIZE)
-        self.assertIs(found, far)
-        self.assertTrue(far.box[0] <= spot[0] <= far.box[2])
-        self.assertIsNone(depth.hit([far], tip, -ray, SIZE)[0])
+    def test_finger_into_the_room_reaches_the_object_it_aims_at(self):
+        boxes = [(800, 300, 900, 420, 3.9), (300, 300, 400, 420, 3.9)]
+        depths, items = room(boxes)
+        tip = np.array([0.0, 0.0, 1.5])
+        for i, x in enumerate((850, 350)):
+            target = np.array([(x - 640) / 1280 * 3.9, 0.0, 3.9])
+            found, spot = look(depths, items, tip, target - tip)
+            self.assertIs(found, items[i])
+            self.assertLess(abs(spot[0] - x), 60)
 
-    def test_unknown_distance_is_never_guessed(self):
-        o = item(1, (0.6, 0.0), 5.0)
-        o.depth = None
-        ray = np.array([0.7, 0.0, 4.6])
-        self.assertIsNone(depth.hit([o], np.array([-0.1, 0, 0.4]), ray, SIZE)[0])
+    def test_pointing_at_the_camera_never_lands_in_the_room(self):
+        depths, items = room([(600, 300, 700, 420, 3.9)])
+        self.assertEqual(
+            look(depths, items, (0.0, 0.0, 1.5), (0.0, 0.0, -1.0)), (None, None)
+        )
 
-    def test_measure_uses_object_pixels(self):
-        room = np.full((384, 384), 4.0, np.float32)
-        room[192:, :] = 1.5
-        o = Item(1, (400, 200, 600, 600), "cup", 0.9, 1)
-        o.mask = np.zeros((100, 100), bool)
-        o.mask[50:] = True
-        depth.measure(room, [o], SIZE)
-        self.assertAlmostEqual(o.depth, 1.5, places=2)
+    def test_unnamed_surface_still_gives_a_spot(self):
+        depths, _ = room()
+        found, spot = look(depths, [], (0.0, 0.0, 1.5), (0.1, 0.0, 1.0))
+        self.assertIsNone(found)
+        self.assertIsNotNone(spot)
+
+    def test_huge_background_box_is_never_the_target(self):
+        depths, items = room([(200, 20, 1270, 700, 3.9)])
+        found, spot = look(depths, items, (0.0, 0.0, 1.5), (0.1, 0.0, 1.0))
+        self.assertIsNone(found)
+        self.assertIsNotNone(spot)
+
+    def test_hand_is_removed_from_the_map(self):
+        depths, _ = room()
+        hand = np.array([600.0, 330.0]) + np.random.default_rng(0).random((21, 2)) * 60
+        hand[1:5] = [[600, 330], [660, 330], [660, 390], [600, 390]]
+        depths[97:119, 178:200] = 1.5
+        self.assertAlmostEqual(depth.at_hand(depths, hand, SIZE), 1.5, places=3)
+        self.assertGreater(depth.clear(depths, hand, SIZE)[97:119, 178:200].min(), 3.9)
+
+    def test_arm_corrects_the_slope_of_a_small_hand(self):
+        # The arm goes back into the room, the tiny hand seems to come forward.
+        depths = np.full((216, 384), 3.5, np.float32)
+        for x in range(90, 200):
+            depths[100:116, x] = 1.5 + 0.5 * (x - 90) / 110
+        arm = tuple(np.array([v, 360.0]) for v in (640.0, 500.0, 320.0))
+        arm = (arm[0], arm[1], 300.0, arm[2])
+        limb = depth.Limb(depths, arm, SIZE)
+        self.assertGreater(limb.hand, limb.wrist)
+        self.assertGreater(limb.wrist, limb.elbow)
+        along, trust = limb.direction(arm, SIZE)
+        self.assertGreater(along[2], 0.4)
+        finger = np.array([0.9, 0.1, -0.42])
+        small = depth.fuse(finger, along, trust, 35)
+        self.assertGreater(small[2], 0.3)
+        self.assertAlmostEqual(small[1] / small[0], 1 / 9, places=5)
+        # A large hand is measured well enough by itself.
+        self.assertLess(depth.fuse(finger, along, trust, 200)[2], -0.15)
 
     def test_screen_or_room(self):
         middle = np.array([0.5, 0.5])
@@ -69,26 +110,69 @@ class RoomTests(unittest.TestCase):
         self.assertFalse(depth.on_screen(np.array([1.0, 0, -0.1]), middle))
         self.assertFalse(depth.on_screen(np.array([0.1, 0, -1.0]), middle + 2))
 
-    def test_console_never_selects_far_object_for_sideways_finger(self):
-        ui = Console(SimpleNamespace())
-        p, s = pose(1)
-        q = np.column_stack([p - p[0], np.zeros(21)]) / 1000
-        hands = HandFrames()
-        hands.append((p, s, (False, True, False, False, False)))
-        hands.world, hands.rays = {0: q}, {0: np.array([1.0, 0.0, 0.0])}
-        x, y = p[8]
-        o = Item(
-            1, (int(x + 60), int(y - 60), int(x + 180), int(y + 60)), "cup", 0.9, 1
-        )
-        o.votes.extend([("cup", 0.9)] * 3)
-        o.depth = 5.0
-        ui.scene.visible = ui.scene.tracks = [o]
-        frame = np.zeros((720, 1280, 3), np.uint8)
-        for calibrated in (False, True):
-            with patch.object(type(ui.aim), "compatible", return_value=calibrated):
-                ui.point(frame, hands, hands.world, 1.0 + calibrated)
-            self.assertIsNone(ui.focus)
-            self.assertFalse(ui.on_screen)
+    def test_console_follows_the_finger_in_three_dimensions(self):
+        depths, items = room([(800, 300, 900, 420, 3.9)])
+        x = np.array([(850 - 640) / 1280 * 3.9, 0.0, 3.9]) - [0.0, 0.0, 1.5]
+        for ray, wanted in (((1.0, 0.0, 0.0), None), (x, items[0])):
+            ui = Console(SimpleNamespace())
+            p, s = pose(1)
+            p = (p - p[8]) * 0.3 + [640.0, 360.0]
+            q = np.column_stack([p - p[0], np.zeros(21)]) / 1280 * 1.5
+            hands = HandFrames()
+            hands.append((p, s, (False, True, False, False, False)))
+            hands.ids = [7]
+            hands.world, hands.rays = {0: q}, {0: np.array(ray)}
+            ui.hand_ids = [7]
+            ui.scene.visible = ui.scene.tracks = items
+            seen = depths.copy()
+            low, high = (
+                (p.min(0) * 0.3).astype(int) - 2,
+                (p.max(0) * 0.3).astype(int) + 3,
+            )
+            seen[low[1] : high[1], low[0] : high[0]] = 1.5
+            ui.map, ui.depth.available = (
+                (depth.clear(seen, p, SIZE), {7: 1.5}, []),
+                True,
+            )
+            frame = np.zeros((720, 1280, 3), np.uint8)
+            for calibrated in (False, True):
+                with patch.object(type(ui.aim), "compatible", return_value=calibrated):
+                    ui.point(frame, hands, hands.world, 1.0 + calibrated)
+                self.assertIs(ui.focus, wanted)
+                self.assertFalse(ui.on_screen)
+
+
+class AutoTests(unittest.TestCase):
+    def test_monitor_and_window_give_the_screen(self):
+        text = "HDMI-0 connected primary 1920x1080+0+0 (normal left) 510mm x 290mm\n"
+        with patch("subprocess.check_output", return_value=text):
+            screens = autocal.monitors()
+        self.assertEqual(screens, [((0, 0, 1920, 1080), (0.51, 0.29))])
+        full = autocal.window_prior((0, 0, 1920, 1080), (1920, 1080), 0, screens)
+        np.testing.assert_allclose(full[:5], [0, 0.165, 0, 0.51, 0.29], atol=1e-6)
+        # A window on the right of the screen lies on the left seen by the camera.
+        right = autocal.window_prior((960, 0, 960, 540), (1920, 1080), 0, screens)
+        self.assertLess(right[0], -0.1)
+        self.assertAlmostEqual(right[3], 0.255)
+        self.assertIsNone(autocal.window_prior((0, 0, 900, 500), (16, 9), 0, []))
+
+    def test_habit_learns_a_constant_offset(self):
+        rng = np.random.default_rng(3)
+        true = geometry.SCREEN.copy()
+        true[7:9] = [0.08, -0.06]
+        with tempfile.TemporaryDirectory() as folder:
+            habit = autocal.Habit(Path(folder) / "habit.npz")
+            for _ in range(20):
+                tip = np.array([rng.uniform(-0.1, 0.1), 0.1, 0.5])
+                ray = np.array([rng.uniform(-0.4, 0.4), rng.uniform(-0.1, 0.3), -1.0])
+                spot = geometry.cast(true, tip, ray)[0]
+                centers = np.vstack([spot, rng.uniform(0, 1, (3, 2))])
+                habit.dwells.append((np.r_[tip, ray], centers))
+            habit.learn()
+            np.testing.assert_allclose(habit.offset, true[7:9], atol=0.025)
+            habit.save()
+            again = autocal.Habit(habit.path)
+            np.testing.assert_allclose(again.offset, habit.offset)
 
 
 class HandTests(unittest.TestCase):
@@ -108,6 +192,56 @@ class HandTests(unittest.TestCase):
         skewed[0] += [0.8 * palm_span(p), 0]
         self.assertTrue(same_hand(p, skewed))
         self.assertFalse(same_hand(p, p + [1.5 * palm_span(p), 0]))
+
+    def test_arm_shows_where_to_look_for_a_far_hand(self):
+        wrist, elbow = np.array([600.0, 300.0]), np.array([520.0, 300.0])
+        (a, b, c, d), rough = arm_view((wrist, elbow, 80.0), (720, 1280))
+        self.assertTrue(a < 600 < c and b < 300 < d and c - 600 > 600 - a)
+        self.assertLess(c - a, 200)
+        # The rough palm continues the forearm.
+        self.assertGreater(rough[2][0], 615)
+        self.assertAlmostEqual(rough[2][1], 300, delta=1)
+
+    def test_hand_is_carried_through_an_unreadable_moment(self):
+        p = np.zeros((21, 2)) + [600.0, 300.0]
+        p[[5, 9, 13, 17, 8]] += [[40, -10], [42, 0], [40, 10], [36, 18], [90, -12]]
+        arm = (np.array([590.0, 300.0]), np.array([480.0, 300.0]), 300.0, None)
+        tracker = Palms.__new__(Palms)
+        tracker.good = [(1.0, (p, np.ones(21), np.zeros((21, 3)), None, None))]
+        seed = p[[0, 5, 9, 13, 17, 1, 2]] + [12.0, 4.0]
+        results = []
+        tracker.coast(seed, arm, 1.1, results)
+        np.testing.assert_allclose(results[0][0], p + [12, 4])
+        self.assertLess(results[0][1][0], 0.55)
+        # Never onto a palm that is far from the arm.
+        results = []
+        tracker.coast(seed + [400, 0], arm, 1.1, results)
+        self.assertEqual(results, [])
+
+    def test_outstretched_arm_with_closed_fingers_points(self):
+        p = np.zeros((21, 2)) + [600.0, 300.0]
+        for k, y in zip((5, 9, 13, 17), (-4, 0, 4, 8)):
+            p[k : k + 4] += [[40 + 14 * i, y] for i in range(4)]
+        s, ray = np.ones(21), np.array([1.0, 0.0, 0.0])
+        out = (np.array([595.0, 300.0]), np.array([480.0, 300.0]), 300.0)
+        arms = [(*out, np.array([370.0, 290.0]))]
+        self.assertTrue(vision.reaching(p, s, ray, arms))
+        self.assertFalse(vision.reaching(p, s, ray, []))
+        bent = [(*out, np.array([560.0, 200.0]))]
+        self.assertFalse(vision.reaching(p, s, ray, bent))
+        spread = p.copy()
+        spread[17:] += [[0, 40], [-8, 60], [-10, 80], [-12, 100]]
+        self.assertFalse(vision.reaching(spread, s, ray, arms))
+
+    def test_pointing_survives_short_misreadings(self):
+        track = digits.Track(1, np.zeros((21, 2)), 0.0)
+        point, blurred, opened = [0.9, 0.1, 0.1, 0.1], [0.6, 0.6, 0.5, 0.3], [1.0] * 4
+        states = [track.points(point, 1 + i / 25) for i in range(5)]
+        states += [track.points(blurred, 1.2 + i / 25) for i in range(5)]
+        self.assertTrue(all(states))
+        for i in range(15):
+            last = track.points(opened, 1.4 + i / 25)
+        self.assertFalse(last)
 
     def test_crop_accepts_palm_detector_points(self):
         seed = np.array(

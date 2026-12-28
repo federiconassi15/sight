@@ -207,12 +207,15 @@ class World:
         self.retry_after = 0
 
     @staticmethod
-    def crop(frame, p, pixels=False, initial=False):
+    def crop(frame, p, pixels=False, initial=False, turn=0.0, zoom=1.0):
         # Rotate the crop so fingers point up, then undo the rotation on all world landmarks.
         x, y = p[2 if initial else 9] - p[0]
         radius = np.hypot(x, y)
         if radius < 9:
             return None
+        if turn:
+            c, d = np.cos(turn), np.sin(turn)
+            x, y = c * x - d * y, d * x + c * y
         rotation = np.array([[-y, x], [-x, -y]]) / radius
         local = p @ rotation.T
         center = (local.max(0) + local.min(0)) / 2
@@ -224,6 +227,7 @@ class World:
             # palm size. In a tighter crop the model loses it every few frames.
             palm = max(radius, np.hypot(*(p[5] - p[17])), np.hypot(*(p[17] - p[0])))
             scale = 224 / max(32, 1.6 * np.ptp(local, axis=0).max(), 2.2 * palm)
+        scale *= zoom
         matrix = np.column_stack((rotation * scale, 112 - center * scale))
         if scale < 0.7:
             crop = cv.resize(
@@ -240,12 +244,14 @@ class World:
         )
         return tensor, rotation, local, center, scale
 
-    def __call__(self, frame, p, initial=False):
+    def __call__(self, frame, p, initial=False, turn=0.0, zoom=1.0):
         data = self.crop(
             frame,
             p,
             self.engine is not None and self.engine.key == "hand3d-pixels",
             initial,
+            turn,
+            zoom,
         )
         if data is None:
             return None

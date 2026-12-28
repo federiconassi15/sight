@@ -21,19 +21,21 @@ KINDS = ("hands", "body", "objects")
 
 
 def cadence(kind, args):
+    """Seconds between starts. Hands get every frame, the rest shares what is left.
+
+    Running body and objects without a pause kept a Jetson at its power limit, which
+    slowed the hands down as well.
+    """
     fps = getattr(args, "fps", 45)
     if kind == "hands":
         return 1 / fps
-    pressure = max(1.0, min(2.5, getattr(args, "hand_latency", 0) * fps / 1.35))
+    pressure = max(1.0, min(2.0, getattr(args, "hand_latency", 0) * fps / 1.35))
     if getattr(args, "hot", False):
-        pressure = max(pressure, 2.0)
+        pressure = max(pressure, 1.8)
     if kind == "body":
-        return (
-            max(0.022, 1 / fps) * min(1.6, pressure)
-            if getattr(args, "aiming", False)
-            else 0.032 * pressure
-        )
-    return max(0.05, 0.11 if getattr(args, "moving", False) else 0.05) * pressure
+        # With the overlay off it only tells the hands where the arms are.
+        return (0.066 if getattr(args, "body_shown", True) else 0.2) * pressure
+    return (0.16 if getattr(args, "moving", False) else 0.22) * pressure
 
 
 class Worker(threading.Thread):
@@ -69,6 +71,9 @@ class Worker(threading.Thread):
                 started = monotonic()
                 result = predict(frame)
                 self.finished = monotonic()
+                if self.kind == "body":
+                    self.args.arms = (timestamp, vision.forearms(result))
+                    self.args.heads = (timestamp, vision.heads(result))
                 completed += 1
                 if self.finished - window >= 1:
                     self.rate = completed / (self.finished - window)
@@ -182,7 +187,9 @@ def main(args):
                         ):
                             w.submit((stamp, frame))
                             ts, items, state = w.latest
-                            if ts and (
+                            if not ui.flags[i]:
+                                state = "off"
+                            elif ts and (
                                 now - ts
                                 < (
                                     min(0.16, args.expire)
@@ -206,7 +213,7 @@ def main(args):
                                 state = "lag"
                         else:
                             state = "off"
-                        if ui.stats and w.active and w.rate and ts:
+                        if ui.stats and ui.flags[i] and w.rate and ts:
                             state += f" {w.rate:.0f}Hz"
                         status.append(f"{i + 1} {w.kind} {state}")
                     if ui.stats:
@@ -228,6 +235,10 @@ def main(args):
                         frame, data, "   ".join(status), fps, object_stamp, now
                     )
                     cv.imshow("Sight", im)
+                    if now >= ui.next_layout:
+                        ui.locate(
+                            cv.getWindowImageRect("Sight"), frame.shape[1::-1], now
+                        )
             elif not waiting:
                 ui.frame = None
                 waiting = True
@@ -264,7 +275,10 @@ def main(args):
                 )
             if key != 255:
                 ui.key(key)
-            for w, enabled in zip(workers, ui.flags):
+            args.body_shown = ui.flags[1]
+            # Hands and pointing need the arms even while the skeleton is hidden.
+            wanted = [ui.flags[0], ui.flags[0] or ui.flags[1], ui.flags[2]]
+            for w, enabled in zip(workers, wanted):
                 if w.active != enabled:
                     w.latest = (0, [], "resuming")
                 w.active = enabled

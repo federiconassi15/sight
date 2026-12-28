@@ -112,7 +112,7 @@ def metric_ray(p, xyz, d, size, lens=None):
     b = xyz[ids] - xyz[ids].mean(0)
     power = float((b[:, :2] ** 2).sum())
     inverse = float((a * b[:, :2]).sum()) / power if power > 1e-6 else 0.0
-    if not 0.5 < inverse < 9.0:
+    if not 0.08 < inverse < 9.0:
         return None
     middle = (p[ids].mean(0) - center) / focal
     view = np.r_[middle, 1.0] / np.sqrt(1 + middle @ middle)

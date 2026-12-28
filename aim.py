@@ -158,6 +158,7 @@ class Aim:
         self.testing = False
         self.targets = TARGETS
         self.quality = 0.0
+        self.plain = None
         self.bias = np.zeros(2)
         self.uncertainty = 0.025
         self.error = None
@@ -364,6 +365,7 @@ class Aim:
             uv += self.adjustment(uv)
         else:
             uv = geometry.cast(self.prior, *metric)[0]
+        self.plain = uv
         goal = uv
         noise = 0.011 + min(0.025, self.error or 0.02) * 0.32
         self.cursor = self.filter.update(goal, dt, noise)

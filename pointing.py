@@ -164,7 +164,9 @@ def beam(im, origin, target):
         )
 
 
-def arrow(im, p, d, target=None):
+def arrow(im, p, d, target=None, active=True):
+    # Gray while the finger does not reach anything, so it cannot look like a hit.
+    shaft = GOLD if active else (150, 150, 150)
     if target is not None:
         # Project the 3-D direction in the calibrated display basis. Limit
         # foreshortening so head-on shots still have a visible direction.
@@ -188,14 +190,16 @@ def arrow(im, p, d, target=None):
     tip = project(d)
     start, end = tuple(np.int32(p)), tuple(project(0.62 * d))
     cv.line(im, start, end, INK, 7, cv.LINE_AA)
-    cv.line(im, start, end, GOLD, 4, cv.LINE_AA)
+    cv.line(im, start, end, shaft, 4, cv.LINE_AA)
     hull = cv.convexHull(np.vstack([base, tip]))
     cv.polylines(im, [hull], True, INK, 3, cv.LINE_AA)
     for i in np.argsort(-rim[:, 2]):
         cv.fillConvexPoly(
             im,
             np.array([base[i - 1], base[i], tip]),
-            (35, int(165 + 65 * np.cos(turns[i])), 250),
+            (35, int(165 + 65 * np.cos(turns[i])), 250)
+            if active
+            else (int(150 + 40 * np.cos(turns[i])),) * 3,
             cv.LINE_AA,
         )
     cv.polylines(im, [base], True, INK, 1, cv.LINE_AA)

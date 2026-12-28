@@ -8,6 +8,7 @@ import cv2 as cv
 import numpy as np
 
 import acceleration as gpu
+import autocal
 import depth
 import digits
 import geometry
@@ -17,6 +18,7 @@ from aim import Aim
 from display import FOOT, LABELS, boxes, panel
 from motion import Motion
 from overlay import CYAN, GOLD, INK, MINT, render, tag
+from palms import attach, palm_span
 from runtime import Job, pull
 from scene import Scene, segment
 from tracking import overlap
@@ -47,6 +49,11 @@ class Console:
         )
         self.screen, self.eye = geometry.settings(pt.HOME)
         self.profiles = [Aim(pt.HOME / f"point-v6-{key}-{i}.npz") for i in (0, 1)]
+        self.monitors = Job()
+        self.screens = None
+        self.layout = None
+        self.next_layout = 0
+        self.habit = autocal.Habit(pt.HOME / f"habit-{key}.npz")
         self.set_prior()
         self.side = 1
         self.aim = self.profiles[self.side]
@@ -78,6 +85,10 @@ class Console:
         self.range = Job()
         self.depth = depth.Depth()
         self.on_screen = False
+        self.map = None
+        self.pending = False
+        self.reference = None
+        self.reacher = depth.Sight3D()
         self.update = Job()
         self.faces = people.Faces(self.accelerated)
         self.motion = Motion()
@@ -93,7 +104,27 @@ class Console:
 
     def set_prior(self):
         for aim in self.profiles:
-            aim.prior = geometry.screen_prior(self.screen)
+            if self.screen is not None or self.layout is None:
+                prior = geometry.screen_prior(self.screen)
+            else:
+                prior = self.layout
+            aim.prior = self.habit.apply(prior)
+
+    def locate(self, window, size, now):
+        """Follow the monitor size and window position. Called by the display loop."""
+        if now < self.next_layout or self.aim.samples is not None:
+            return
+        self.next_layout = now + 1.5
+        if self.monitors.result:
+            _, self.screens = self.monitors.result
+            self.monitors.result = None
+        self.monitors.start(30, autocal.monitors)
+        layout = autocal.window_prior(window, size, FOOT, self.screens or [])
+        if layout is not None and (
+            self.layout is None or np.abs(layout - self.layout).max() > 0.004
+        ):
+            self.layout = layout
+            self.set_prior()
 
     def type_key(self, key):
         if key == 27:
@@ -448,6 +479,7 @@ class Console:
             if uid != self.point_uid:
                 self.switch_side = None
                 self.aim.reset()
+                self.reacher.reset()
                 self.point_uid = uid
             arm = geometry.match_arm(p, self.arm_poses)
             if (
@@ -507,8 +539,23 @@ class Console:
                 if xyz is not None
                 else None
             )
+            limb = self.limb(p, size)
+            if metric is not None and limb is not None and not calibrating:
+                reading, current = limb
+                d = depth.fuse(
+                    metric[1],
+                    *reading.direction(current, size, self.lens.params),
+                    palm_span(p),
+                )
+                metric = metric[0], d
+            self.pending = (
+                limb is None
+                and self.depth.available
+                and palm_span(p) < 0.08 * size[0]
+                and self.arm_near(p) is not None
+            )
             at_screen = self.direct or calibrating or xyz is None
-            if not at_screen and self.aim_only:
+            if not at_screen and self.aim_only and not self.pending:
                 plane = (
                     self.aim.prior
                     if approximate or self.aim.screen is None
@@ -534,21 +581,24 @@ class Console:
                 if not calibrating:
                     focus = pt.target(objects, pos, self.focus)
                     if approximate:
-                        self.caption = "Estimated screen ray   P calibrates"
+                        self.caption = "Auto aim"
+                        if metric is not None and self.habit.watch(
+                            stamp, metric, self.aim.plain, objects, size
+                        ):
+                            self.set_prior()
                     elif self.direct:
                         self.caption = "J returns to 3D pointing"
             else:
-                focus, pos = self.reach(objects, p, d, metric, size)
+                focus, pos = self.reach(objects, p, metric, limb, size, stamp)
             if not calibrating and not self.direct:
                 if pos is not None:
                     if at_screen and (np.any(pos < 0) or np.any(pos >= size)):
-                        self.caption = "Outside view   P calibrates screen aim"
+                        self.caption = "Pointing outside the video"
                     pt.beam(im, p[8], pos)
-                pt.arrow(im, p[8], d, pos)
+                pt.arrow(im, p[8], d, pos, at_screen or pos is not None)
             if (
                 pos is not None
                 and not calibrating
-                and (at_screen or focus is not None)
                 and np.all(pos >= 0)
                 and np.all(pos < size)
             ):
@@ -599,44 +649,109 @@ class Console:
             p = hands[0][0]
             self.args.focus = tuple(np.int32(np.r_[p.min(0), p.max(0)]))
 
-    def reach(self, objects, p, d, metric, size):
-        """Follow the finger into the room using real distances."""
+    def arm_near(self, p):
+        """Forearm that this hand belongs to, or None."""
+        when, arms = getattr(self.args, "arms", (0, []))
+        if monotonic() - when > 0.6:
+            return None
+        return attach(p, arms)
+
+    def limb(self, p, size):
+        """Measured arm of this hand with its present joints, or None."""
+        arm = self.arm_near(p)
+        if self.map is None or arm is None:
+            return None
+        # Match it with the same arm at the time of the depth map.
+        old = min(
+            self.map[2], key=lambda a: distance(a[0][0], arm[0]), default=(None, None)
+        )
+        if old[0] is None or distance(old[0][0], arm[0]) > 0.2 * size[0]:
+            return None
+        return old[1], arm
+
+    def reach(self, objects, p, metric, limb, size, stamp):
+        """Follow the finger through the depth map until it touches something."""
         self.aim.reset()
-        ahead = [
-            o
-            for o in objects
-            if not any(pt.contains(o.box, p[k]) for k in (0, 5, 8, 9, 17))
-        ]
         focus = pos = None
-        if metric is not None:
-            tip, ray = metric
-            focus, pos = depth.hit(
-                ahead, tip, ray, size, self.lens.params, previous=self.focus
-            )
-        if focus is not None:
-            self.caption = f"{focus.name}   {focus.depth:.1f} m away"
-        elif not self.depth.available:
+        if not self.depth.available:
             self.caption = "Run UPDATE to add room depth"
-        elif any(o.depth is None for o in ahead):
-            self.caption = "Measuring distances"
+        elif (
+            self.map is None
+            or metric is None
+            or limb is None
+            and self.point_uid not in self.map[1]
+        ):
+            self.caption = "Measuring the room"
         else:
-            self.caption = "Nothing along the finger"
-        if pos is None and np.linalg.norm(d[:2]) > 0.25:
-            pos = p[8] + pt.unit(d[:2]) * max(100, 2.4 * distance(p[0], p[9]))
+            room, seen, _ = self.map
+            # Both the hand and the room are read from one map, so a wrong overall
+            # scale cannot move one relative to the other.
+            z = limb[0].hand if limb else None
+            if self.point_uid in seen:
+                z = seen[self.point_uid]
+                if self.reference is None:
+                    self.reference = metric[0][2]
+                # Between two maps the hand itself tells how much closer it came.
+                z *= np.clip(metric[0][2] / self.reference, 0.7, 1.4)
+            tip = metric[0] * (z / metric[0][2])
+            spots, _ = depth.land(
+                room,
+                tip,
+                depth.bundle(metric[1]),
+                size,
+                self.lens.params,
+            )
+            ahead = [
+                o
+                for o in objects
+                if not any(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17))
+            ]
+            focus, pos = self.reacher.update(stamp, ahead, spots, size)
+            if focus is not None:
+                x, y, r, b = focus.box
+                pos = np.clip(pos, [x, y], [r - 1, b - 1])
+                away = depth.distance(room, focus, size)
+                self.caption = f"{focus.name}   {away:.1f} m from camera"
+            elif pos is not None:
+                self.caption = "Pointing here   No known object"
+            elif metric[1][2] > 0.1:
+                self.caption = "Pointing past the edge of the picture"
+            else:
+                self.caption = "Not pointing at anything in view"
         return focus, pos
 
     def survey(self, frame, hands):
-        """Refresh object distances often while pointing and rarely otherwise."""
+        """Refresh the depth map often while pointing and rarely otherwise."""
         result = self.range.result
         if result:
             self.range.result = None
-            when, depths = result
-            recent = [o for o in self.scene.visible if when - o.seen < 0.5]
-            depth.measure(depths, recent, np.array(frame.shape[1::-1]))
+            self.map = result[1]
+            self.reference = None
         if hands and self.flags[2] and self.flags[3] and self.depth.available:
-            fresh = any(o.depth is None for o in self.scene.visible)
-            wait = 0.6 if self.aiming and not self.on_screen or fresh else 2.5
-            self.range.start(wait * (2 if self.hot else 1), self.depth, frame)
+            wait = 0.5 if self.aiming and not self.on_screen else 2.0
+            if self.aiming and (
+                self.pending or self.map and self.point_uid not in self.map[1]
+            ):
+                wait = 0.1
+            seen = {i: hands[k][0] for k, i in enumerate(self.hand_ids[: len(hands)])}
+            arms = getattr(self.args, "arms", (0, []))[1]
+            self.range.start(
+                wait * (2 if self.hot else 1), self.scan, frame, seen, arms
+            )
+
+    def scan(self, frame, seen, arms):
+        room = self.depth(frame)
+        size = np.array(frame.shape[1::-1])
+        limbs = [(arm, depth.Limb(room, arm, size)) for arm in arms]
+        found = {}
+        for i, p in seen.items():
+            arm = attach(p, arms)
+            limb = next((v for a, v in limbs if a is arm), None)
+            found[i] = depth.at_hand(room, p, size, limb)
+        # The finger must not run into its own hand.
+        for p in seen.values():
+            room = depth.clear(room, p, size)
+        return room, found, limbs
 
     def analyze(self, im, frame, now):
         result = self.mask.result
@@ -747,10 +862,6 @@ class Console:
             self.aiming or self.aim.samples is not None,
         )
         _h, w = im.shape[:2]
-        if self.flags[3] and self.aim_only and not self.aim.compatible((w, _h)):
-            cv.rectangle(im, (w - 124, 83), (w - 6, 116), INK, -1)
-            cv.rectangle(im, (w - 124, 83), (w - 6, 116), GOLD, 1)
-            tag(im, w - 119, 88, "P CALIBRATE", INK, GOLD, 0.47)
         updating = self.update.busy
         cv.rectangle(im, (w - 124, 44), (w - 6, 77), INK, -1)
         cv.rectangle(im, (w - 124, 44), (w - 6, 77), GOLD, 1)

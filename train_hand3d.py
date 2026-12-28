@@ -16,7 +16,7 @@ import numpy as np
 import extras
 from hand3d import FILE, inputs
 
-SAMPLES = 42000
+DISTANT = 90000  # Extra copies that look like small, noisy, far away hands.
 CHAINS = (5, 9, 13, 17)
 NET = None
 
@@ -27,8 +27,27 @@ def start():
     NET = extras.session(extras.HAND)
 
 
+def distant(image, k, true, rng):
+    """Shrink and degrade a photo the way a hand across the room looks."""
+    if rng.uniform() < 0.2:
+        return image, k
+    size = np.exp(rng.uniform(np.log(24), np.log(150)))
+    ratio = min(1, size / np.ptp(true, axis=0).max())
+    low = cv.resize(image, None, fx=ratio, fy=ratio, interpolation=cv.INTER_AREA)
+    if rng.uniform() < 0.35:
+        low = cv.blur(low, (1 + int(rng.integers(0, 3)), 1 + int(rng.integers(0, 2))))
+    noise = rng.normal(0, rng.uniform(1, 6), low.shape)
+    low = np.clip(low * rng.uniform(0.6, 1.15) + noise, 0, 255).astype(np.uint8)
+    quality = [cv.IMWRITE_JPEG_QUALITY, int(rng.integers(60, 95))]
+    low = cv.imdecode(cv.imencode(".jpg", low, quality)[1], 1)
+    k = k.copy()
+    k[0] *= low.shape[1] / image.shape[1]
+    k[1] *= low.shape[0] / image.shape[0]
+    return low, k
+
+
 def sample(job):
-    path, xyz, k, seed, flip = job
+    path, xyz, k, seed, flip, far = job
     rng = np.random.default_rng(seed)
     image, xyz, k = cv.imread(path), np.array(xyz), np.array(k)
     if flip:
@@ -37,6 +56,10 @@ def sample(job):
         k[0, 2] = image.shape[1] - 1 - k[0, 2]
     true = xyz @ k.T
     true = true[:, :2] / true[:, 2:]
+    if far:
+        image, k = distant(image, k, true, rng)
+        true = xyz @ k.T
+        true = true[:, :2] / true[:, 2:]
     p = true + rng.normal(0, 0.03 * np.linalg.norm(true[9] - true[0]) + 1, true.shape)
     for _ in range(2):
         data = extras.World.crop(image, p)
@@ -80,6 +103,9 @@ def train(rows):
     # Half-bent fingers have no clear answer and are left out.
     clear = torch.tensor(((reach > 0.93) | (reach < 0.75)).astype(np.float32))
     balance = (clear * (1 - straight)).sum() / (clear * straight).sum()
+    # Pointing hands are rare in the set but matter most here.
+    points = (reach[:, 0] > 0.93) & (reach[:, 1:] < 0.85).all(1)
+    clear *= torch.tensor(np.where(points, 3.0, 1.0)[:, None].astype(np.float32))
 
     def turn(y, i):
         d = nn.functional.normalize(y + base[i], dim=1)
@@ -98,18 +124,18 @@ def train(rows):
         ("bit", bits, 4, np.arange(len(x))),
     ):
         net = nn.Sequential(
-            *(nn.Linear(count, 64), nn.SiLU(), nn.Dropout(0.1)),
-            *(nn.Linear(64, 64), nn.SiLU(), nn.Dropout(0.1)),
-            nn.Linear(64, outputs),
+            *(nn.Linear(count, 128), nn.SiLU(), nn.Dropout(0.1)),
+            *(nn.Linear(128, 128), nn.SiLU(), nn.Dropout(0.1)),
+            nn.Linear(128, outputs),
         )
         chosen = torch.tensor(chosen)
-        batches = len(chosen) // 256
+        batches = len(chosen) // 512
         adam = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-3)
-        rate = torch.optim.lr_scheduler.OneCycleLR(adam, 4e-3, total_steps=60 * batches)
-        for _ in range(60):
+        rate = torch.optim.lr_scheduler.OneCycleLR(adam, 5e-3, total_steps=32 * batches)
+        for _ in range(32):
             order = chosen[torch.randperm(len(chosen))]
             for k in range(batches):
-                i = order[k * 256 : k * 256 + 256]
+                i = order[k * 512 : k * 512 + 512]
                 error = loss(net(z[i] + 0.01 * torch.randn_like(z[i])), i)
                 adam.zero_grad()
                 error.backward()
@@ -126,7 +152,7 @@ if __name__ == "__main__":
     joints = json.loads((folder / "training_xyz.json").read_text())
     cameras = json.loads((folder / "training_K.json").read_text())
     images = sorted((folder / "training/rgb").glob("*.jpg"))
-    chosen = np.random.default_rng(0).permutation(len(images))[:SAMPLES]
+    order = np.random.default_rng(0).permutation(len(images))
     # Every hand in the set is a right hand, so mirror half of them.
     work = [
         (
@@ -135,8 +161,10 @@ if __name__ == "__main__":
             cameras[i % len(joints)],
             int(i),
             bool((i // 7) % 2),
+            far,
         )
-        for i in chosen
+        for far, part in ((False, order), (True, order[:DISTANT]))
+        for i in part
     ]
     with Pool(4, start) as pool:
         found = [r for r in pool.imap_unordered(sample, work, 32) if r is not None]

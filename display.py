@@ -19,7 +19,7 @@ HELP = [
     "D detail   F full   Tab more   Q quit",
 ]
 MORE = [
-    "Point at screen   P calibrates   J fingertip mode",
+    "Point anywhere   Aim calibrates itself   J fingertip",
     "Shift + click intended spot to correct small misses",
     "Pinch locks last target   C releases",
     "[ left hand     ] right hand     Backslash auto",

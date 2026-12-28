@@ -217,6 +217,24 @@ class HandPipeline:
         self.retry = 0
         self.pair = -10.0
         self.recovered = False
+        self.args = None
+
+    def arms(self):
+        """Forearms the body worker saw recently, to know where hands must be."""
+        stamp, arms = getattr(self.args, "arms", (0, []))
+        return arms if monotonic() - stamp < 0.5 else []
+
+    def on_face(self, p):
+        """A hand on a face with no wrist of the body anywhere near it."""
+        from palms import attach
+
+        stamp, faces = getattr(self.args, "heads", (0, []))
+        if monotonic() - stamp > 0.5:
+            return False
+        middle = p[[0, 5, 9, 13, 17]].mean(0)
+        return any(distance(middle, c) < r for c, r in faces) and not attach(
+            p, self.arms()
+        )
 
     def __call__(self, frame):
         from extras import PALM, ROOT, World
@@ -233,7 +251,11 @@ class HandPipeline:
                     self.model = World(self.accelerated)
                 if self.palms is None:
                     self.palms = Palms(self.accelerated)
-                fresh = self.palms.run(frame, self.model)
+                fresh = [
+                    hand
+                    for hand in self.palms.run(frame, self.model, self.arms())
+                    if not self.on_face(hand[0])
+                ]
             except Exception as exc:  # noqa: BLE001 - keep the independent RTM fallback
                 self.palm_pause.fail("Palm model", exc)
         poses = []
@@ -249,6 +271,7 @@ class HandPipeline:
                 (p, s)
                 for p, s in poses
                 if not any(same_hand(p, a, 0.65) for a, *_ in fresh)
+                and not self.on_face(p)
             ][: 2 - len(fresh)]
         else:
             self.predict.gray = None
@@ -284,7 +307,7 @@ class HandPipeline:
             poses.append((p, s))
             measured.append(s)
             refinements.append((q, label, *extra))
-        return self.tracker.update(poses, refinements, measured)
+        return self.tracker.update(poses, refinements, measured, self.arms())
 
 
 class Hands:
@@ -295,7 +318,7 @@ class Hands:
         self.check = 0
         self.profile_stamp = None
 
-    def update(self, poses, refinements=None, measured=None):
+    def update(self, poses, refinements=None, measured=None, arms=()):
         now = monotonic()
         if now >= self.check:
             self.check = now + 1
@@ -329,6 +352,8 @@ class Hands:
                 p, s, now, measured[i] if measured is not None else None
             )
             visible = (s > 0.28) & ~hidden
+            straight = None
+            ray = None
             p = track.smooth(p, visible, now)
             result.hidden.append(hidden)
             result.behind.append(np.zeros(21, bool))
@@ -407,12 +432,84 @@ class Hands:
             if bits is not None and len(history) == 3 and None not in history:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
             lone = single_digit(p, s, result.world.get(len(result)))
-            result.signs.append(name_sign(bits, lone))
+            sign = name_sign(bits, lone)
+            if straight is not None and sign != "Middle finger":
+                stretched = reaching(p, s, ray, arms)
+                if stretched:
+                    # Fingers held together behind the index finger still point.
+                    straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
+                if result.behind[-1][8] or occluded[1] and not supported[1]:
+                    # A hidden index finger, as on a hip, cannot point.
+                    straight = np.r_[0.0, straight[1:]]
+                if track.points(straight, now):
+                    sign = "Pointing"
+                    if bits is not None and stretched:
+                        bits = (bits[0], True, False, False, False)
+                elif sign == "Pointing" and straight[0] < 0.5:
+                    sign = gesture(bits)
+            result.signs.append(sign)
             result.append((p, s, bits))
             result.ids.append(track.uid)
             result.confidence.append(confidence)
             result.counts.append(count)
         return result
+
+
+def reaching(p, s, ray, arms):
+    """Whether an outstretched arm points with a hand that is seen from its edge."""
+    from palms import attach, palm_span
+
+    span = palm_span(p)
+    finger = p[8] - p[5]
+    long = np.linalg.norm(finger)
+    if ray is None or min(s[0], s[5], s[8]) < 0.3 or long < 0.45 * span:
+        return False
+    # Knuckles in one line and tips together. An open hand toward the camera is not.
+    if np.linalg.norm(p[5] - p[17]) > 0.5 * span:
+        return False
+    if max(np.linalg.norm(p[k] - p[8]) for k in (12, 16, 20)) > 0.75 * span:
+        return False
+    arm = attach(p, arms)
+    if arm is None or arm[3] is None:
+        return False
+    wrist, elbow, _, shoulder = arm
+    upper, fore = elbow - shoulder, wrist - elbow
+    size = np.linalg.norm(fore)
+    if size < 1 or fore[1] > 0.75 * size:
+        return False  # Hanging down.
+    straight = upper @ fore / max(1.0, np.linalg.norm(upper) * size)
+    return bool(straight > 0.3 and finger @ fore > 0.75 * long * size)
+
+
+def forearms(poses):
+    """Wrist, elbow, body size and shoulder of every arm that was clearly seen."""
+    found = []
+    for p, s in poses:
+        torso = p[5:13][s[5:13] > 0.35]
+        size = float(np.linalg.norm(np.ptp(torso, axis=0))) * 0.5 if len(torso) else 0
+        for i in (0, 1):
+            if min(s[7 + i], s[9 + i]) > 0.4:
+                found.append(
+                    (
+                        p[9 + i].astype(float),
+                        p[7 + i].astype(float),
+                        size,
+                        p[5 + i].astype(float) if s[5 + i] > 0.4 else None,
+                    )
+                )
+    return found[:4]
+
+
+def heads(poses):
+    """Center and radius of every face, which can look like a hand when blurred."""
+    found = []
+    for p, s in poses:
+        face = p[:5][s[:5] > 0.4]
+        if len(face) >= 3:
+            shoulders = np.linalg.norm(p[5] - p[6]) if min(s[5], s[6]) > 0.4 else 0
+            radius = max(np.ptp(face, axis=0).max() * 0.9, 0.32 * shoulders)
+            found.append((face.mean(0), float(radius)))
+    return found
 
 
 def total(hands):
@@ -423,6 +520,12 @@ def total(hands):
 
 def pose_adapter(model, limit):
     return TrackedPose(model, limit)
+
+
+def hand_pipeline(predict, accelerated, args):
+    pipeline = HandPipeline(predict, accelerated)
+    pipeline.args = args
+    return pipeline
 
 
 def load(kind, args):
@@ -467,7 +570,7 @@ def load(kind, args):
         predict = pose_adapter(gpu.pose_models(kind), 3 if kind == "body" else 2)
         if kind == "body":
             return SteadyBody(predict)
-        return HandPipeline(predict, True)
+        return hand_pipeline(predict, True, args)
     import onnxruntime as ort
 
     ort.disable_telemetry_events()
@@ -488,4 +591,4 @@ def load(kind, args):
     if kind == "body":
         return SteadyBody(pose_adapter(model, 3))
     predict = pose_adapter(model, 2)
-    return HandPipeline(predict, False)
+    return hand_pipeline(predict, False, args)

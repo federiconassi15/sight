@@ -123,6 +123,24 @@ class Track:
 
     filters: dict = field(default_factory=dict)
     ray: object = None
+    straight: object = None
+    pointing: float = -1.0
+
+    def points(self, straight, now):
+        """Steady decision whether only the index finger is stretched out."""
+        fresh = np.asarray(straight, float)
+        last, value = self.straight or (-1, fresh)
+        dt = now - last
+        rate = 1 - np.exp(-dt / 0.12) if 0 < dt < 0.3 else 1.0
+        value = value + rate * (fresh - value)
+        self.straight = now, value
+        index, others = value[0], np.sort(value[1:])
+        clear = index > 0.55 and others[1] < 0.5 and others[2] < 0.7
+        # Keep pointing through short misreadings unless the hand really changes.
+        held = 0 < now - self.pointing < 0.6 and index > 0.35 and others[1] < 0.75
+        if clear:
+            self.pointing = now
+        return bool(clear or held)
 
     def smooth(self, points, valid, now):
         """Keep 2D and wrist-relative 3D filters local to this hand."""

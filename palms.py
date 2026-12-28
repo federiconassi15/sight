@@ -26,6 +26,23 @@ def same_hand(p, q, limit=0.42):
     )
 
 
+def attach(p, arms):
+    """Forearm that a hand belongs to, or None.
+
+    The body model places the wrist at the cuff, which can be half a palm away.
+    """
+    options = []
+    for arm in arms:
+        wrist, elbow = arm[:2]
+        fore = np.linalg.norm(wrist - elbow)
+        limit = 1.1 * palm_span(p) + 0.3 * fore
+        away = np.linalg.norm(p[0] - wrist)
+        # Measured from the elbow, the hand lies about one forearm out.
+        if away < limit and np.linalg.norm(p[9] - elbow) > 0.6 * fore:
+            options.append((away / limit, arm))
+    return min(options, key=lambda o: o[0])[1] if options else None
+
+
 def anchors():
     grids = []
     for n, count in ((24, 2), (12, 6)):
@@ -37,64 +54,169 @@ def anchors():
 CENTERS = anchors()
 
 
-def decode(outputs, scale, pad):
+def decode(outputs, scale, pad, least=0.55):
     offsets, logits = sorted(outputs, key=lambda a: -a.shape[-1])
     score = 1 / (1 + np.exp(-np.clip(logits.reshape(-1), -50, 50)))
-    ids = np.flatnonzero(score > 0.55)
+    ids = np.flatnonzero(score > least)
     if not len(ids):
         return []
     raw = offsets[0, ids]
     origin = CENTERS[ids] - pad
     boxes = raw[:, :4].copy()
     boxes[:, :2] += origin - boxes[:, 2:] * 0.5
-    keep = cv.dnn.NMSBoxes(boxes.tolist(), score[ids].tolist(), 0.55, 0.29)
+    keep = cv.dnn.NMSBoxes(boxes.tolist(), score[ids].tolist(), least, 0.29)
     points = (raw[:, 4:].reshape(-1, 7, 2) + origin[:, None]) / scale
     return [points[i] for i in np.asarray(keep).ravel()[:2]]
+
+
+# Palm points of an open hand reaching up, in hand lengths from the wrist.
+TEMPLATE = np.array(
+    [
+        [0, 0],
+        [-0.12, -0.46],
+        [0, -0.5],
+        [0.1, -0.47],
+        [0.2, -0.42],
+        [-0.15, -0.1],
+        [-0.27, -0.25],
+    ]
+)
+
+
+def arm_view(arm, shape):
+    """Square around the hand expected at the end of a forearm, and a rough palm."""
+    wrist, elbow, size = arm[:3]
+    along = wrist - elbow
+    length = max(1.0, np.linalg.norm(along))
+    # A forearm reaching toward or away from the camera looks short.
+    hand = max(0.5 * length, 0.2 * size, 20.0)
+    side = max(72.0, 3 * hand)
+    center = wrist + along / length * 0.5 * hand
+    h, w = shape[:2]
+    a, b = np.clip(center - side / 2, 0, [w - 1, h - 1]).astype(int)
+    c, d = np.clip(center + side / 2, 1, [w, h]).astype(int)
+    u = -along / length
+    turn = np.array([[-u[1], u[0]], [u[0], u[1]]]).T
+    return (a, b, c, d), wrist + hand * TEMPLATE @ turn.T
+
+
+# Other crops of the same hand. A hand seen from its edge or a small blurred one is
+# often recognized in only a few of them.
+VIEWS = [
+    (0.0, 1.0),
+    (-0.44, 1.1),
+    (0.44, 1.1),
+    (0.0, 1.3),
+    (-0.75, 1.2),
+    (0.75, 1.2),
+]
+HOLD = 0.35  # Seconds a hand may be carried without readable joints.
+COASTING = 0.5  # Confidence of such joints.
+STATE = ("refined", "confidence", "label", "extra")
+
+
+def look(world, frame, seed, initial, views, enough=0.86):
+    """Best answer of the joint model over several crops. Stops once it is sure."""
+    best = None
+    for turn, zoom in views:
+        # The plain first crop keeps the call compatible with simple models.
+        xyz = world(frame, seed, initial, *((turn, zoom) if turn or zoom != 1 else ()))
+        if xyz is None:
+            continue
+        if best is None or world.confidence > best[1][1]:
+            best = xyz, [getattr(world, k, None) for k in STATE]
+        if best[1][1] >= enough:
+            break
+    if best is None:
+        return None
+    for k, value in zip(STATE, best[1]):
+        setattr(world, k, value)
+    return best[0]
 
 
 class Palms:
     def __init__(self, accelerated):
         self.det = Runner("palm", PALM, accelerated)
         self.last = []
+        self.good = []
+        self.before = []
         self.refreshed = -1
         self.stamp = -1
         self.tile = 0
         self.next_tile = 0
+        self.turn = 0
 
-    def detect(self, frame):
+    def detect(self, frame, least=0.55):
         h, w = frame.shape[:2]
         ratio = 192 / max(h, w)
         dims = np.maximum(1, np.rint([w * ratio, h * ratio]).astype(int))
         x, y = (192 - dims) // 2
         rgb = np.zeros((192, 192, 3), np.uint8)
-        rgb[y : y + dims[1], x : x + dims[0]] = cv.resize(frame, tuple(dims))[
-            :, :, ::-1
-        ]
+        rgb[y : y + dims[1], x : x + dims[0]] = cv.resize(
+            frame,
+            tuple(dims),
+            interpolation=cv.INTER_AREA if ratio < 1 else cv.INTER_LINEAR,
+        )[:, :, ::-1]
         return decode(
-            self.det(rgb[None].astype(np.float32) / 255), ratio, np.array([x, y])
+            self.det(rgb[None].astype(np.float32) / 255), ratio, np.array([x, y]), least
         )
 
-    def run(self, frame, world):
+    def ahead(self, p, now):
+        """Where a tracked hand should be by now, continuing its last movement."""
+        when, poses = self.before or (0, [])
+        gap = self.stamp - when
+        if not 0.004 < gap < 0.14 or not poses:
+            return p
+        moves = [np.median(p - q, axis=0) for q in poses]
+        move = min(moves, key=np.linalg.norm)
+        span = palm_span(p)
+        if not 0.08 * span < np.linalg.norm(move) < 2.5 * span:
+            return p
+        return p + move * min(1.5, (now - self.stamp) / gap)
+
+    def coast(self, seed, arm, now, results):
+        """Carry a hand along with its palm while the joints are briefly unreadable."""
+        for _, (p, _, xyz, label, extra) in reversed(self.good):
+            move = seed[[0, 1, 2, 3, 4]].mean(0) - p[[0, 5, 9, 13, 17]].mean(0)
+            moved = p + move
+            if (
+                np.linalg.norm(move) > 1.5 * palm_span(p)
+                or attach(moved, [arm]) is None
+            ):
+                continue
+            if any(same_hand(moved, old) for old, *_ in results):
+                continue
+            results.append((moved, np.full(21, COASTING), xyz, label, extra))
+            return
+
+    def run(self, frame, world, arms=()):
         now = monotonic()
         tracked = self.last if now - self.stamp < 0.14 else []
         refresh = not tracked or now - self.refreshed > 0.14
         results = []
 
-        def estimate(points, initial):
+        def estimate(points, initial, least=0.74, views=VIEWS[:1]):
             for seed in points:
-                xyz = world(frame, seed, initial)
-                if xyz is not None and initial and world.confidence < 0.9:
-                    # A second crop centered on the new joints settles weak starts.
-                    keep = ("refined", "confidence", "label", "extra")
-                    first = xyz, [getattr(world, k, None) for k in keep]
-                    xyz = world(frame, world.refined)
-                    if xyz is None or world.confidence < first[1][1]:
-                        xyz = first[0]
-                        for k, value in zip(keep, first[1]):
+                xyz = look(world, frame, seed, initial, views)
+                if xyz is None:
+                    continue
+                if world.confidence < 0.9:
+                    # A second crop centered on the new joints settles weak starts,
+                    # other angles rescue a hand that is about to be lost.
+                    first = xyz, [getattr(world, k, None) for k in STATE]
+                    again = None
+                    if initial:
+                        again = look(world, frame, world.refined, False, VIEWS[:1])
+                    elif world.confidence < 0.75:
+                        again = look(world, frame, seed, False, VIEWS[1:3])
+                    if again is not None and world.confidence >= first[1][1]:
+                        xyz = again
+                    else:
+                        for k, value in zip(STATE, first[1]):
                             setattr(world, k, value)
                 # Starting needs more evidence than keeping a hand. Dropping and
                 # finding it again makes every joint jump.
-                if xyz is None or world.confidence < (0.74 if initial else 0.55):
+                if world.confidence < (least if initial else 0.55):
                     continue
                 p = world.refined
                 span = palm_span(p)
@@ -109,7 +231,13 @@ class Palms:
                 if len(results) == 2:
                     break
 
-        estimate(tracked, False)
+        for p in tracked:
+            count = len(results)
+            guess = self.ahead(p, now)
+            estimate([guess], False)
+            if len(results) == count:
+                # It stopped or turned. Look around where it was last seen.
+                estimate([p], False, views=VIEWS[guess is p : 5])
         if (refresh or len(results) < len(tracked)) and len(results) < 2:
             fresh = self.detect(frame)
             self.refreshed = now
@@ -124,6 +252,24 @@ class Palms:
                 ],
                 True,
             )
+        # Far hands are too small for the whole picture. The body shows where to zoom.
+        lost = [arm for arm in arms if not any(attach(p, [arm]) for p, *_ in results)]
+        if lost and len(results) < 2:
+            self.turn += 1
+            arm = lost[self.turn % len(lost)]
+            # First where a hand was a moment ago, otherwise the arms take turns.
+            for _, hand in self.good:
+                arm = attach(hand[0], lost) or arm
+            (a, b, c, d), rough = arm_view(arm, frame.shape)
+            if min(c - a, d - b) > 24:
+                hand = np.linalg.norm(rough[2] - rough[0]) * 2
+                # At the end of an arm even a weak response is a hand.
+                seeds = [q + [a, b] for q in self.detect(frame[b:d, a:c], 0.12)]
+                seeds = [q for q in seeds if np.linalg.norm(q[0] - arm[0]) < hand]
+                count = len(results)
+                estimate(seeds[:1] or [rough], True, 0.6, VIEWS)
+                if len(results) == count and seeds:
+                    self.coast(seeds[0], arm, now, results)
         # A small hand may cover only a few cells of the full-frame detector.
         # Alternate overlapping tiles while looking for an absent second hand.
         if len(results) < 2 and now >= self.next_tile and max(frame.shape[:2]) >= 600:
@@ -145,6 +291,12 @@ class Palms:
                 ],
                 True,
             )
+        for hand in results:
+            if hand[1][0] > COASTING:
+                self.good = [g for g in self.good if not same_hand(g[1][0], hand[0])]
+                self.good.append((now, hand))
+        self.good = [g for g in self.good if now - g[0] < HOLD]
+        self.before = self.stamp, self.last
         self.stamp = now
         self.last = [p for p, *_ in results]
         return results

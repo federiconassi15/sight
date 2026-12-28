@@ -170,6 +170,7 @@ class HandTests(unittest.TestCase):
 
         tracker = palms.Palms.__new__(palms.Palms)
         tracker.last, tracker.refreshed, tracker.stamp = [], -1, -1
+        tracker.good = []
         tracker.tile = tracker.next_tile = 0
         tracker.detect = lambda frame: [np.zeros((7, 2))]
         self.assertEqual(len(tracker.run(np.zeros((300, 300, 3)), World())), 1)

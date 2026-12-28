@@ -4,15 +4,13 @@ import cv2 as cv
 import numpy as np
 
 import geometry
+import pointing
 from extras import ROOT, Runner
 
 FILE = "yolo26s-depth.onnx"
 SIDE = 384
 # Median ratio to Kinect distances at this input size (NYUv2 rooms).
 SCALE = 1.12
-# How far, in degrees, a true target may lie from the measured finger direction.
-# One camera sees left/right/up/down well and toward/away poorly.
-ACROSS, ALONG = 11.0, 27.0
 
 
 class Depth:
@@ -52,76 +50,221 @@ def distance(depth, item, size):
     return float(np.median(depth[cells[:, 1], cells[:, 0]]))
 
 
-def measure(depth, objects, size):
-    for o in objects:
-        z = distance(depth, o, size)
-        if 0.1 < z < 30:
-            o.depth = z if o.depth is None else 0.5 * o.depth + 0.5 * z
+def clear(depth, joints, size):
+    """Remove the pointing hand from the map by filling in what surrounds it."""
+    h, w = depth.shape
+    scale = np.array([w, h]) / size
+    span = max(1.5, float(np.ptp(joints * scale, axis=0).max()) * 0.35)
+    hull = cv.convexHull(np.float32(joints * scale))
+    inside = np.zeros((h, w), np.uint8)
+    cv.fillConvexPoly(inside, np.int32(np.rint(hull)), 1)
+    cell = int(np.ceil(span)) * 2 + 1
+    inside = cv.dilate(inside, np.ones((cell, cell), np.uint8))
+    ring = cv.dilate(inside, np.ones((cell + 2, cell + 2), np.uint8)) - inside
+    around = depth[ring > 0]
+    if not len(around):
+        return depth
+    # The background lies behind the hand, the sleeve is as close as the hand.
+    result = depth.copy()
+    result[inside > 0] = np.percentile(around, 65)
+    return result
 
 
-def deviation(ray, offsets):
-    """Angles between the ray and points, across the image and in depth."""
+def sample(depth, point, size, reach=2, share=25):
+    """Distance at a pixel, preferring the near side where an outline is mixed."""
+    h, w = depth.shape
+    x, y = np.clip((np.asarray(point) * [w, h] / size).astype(int), 0, [w - 1, h - 1])
+    part = depth[max(0, y - reach) : y + reach + 1, max(0, x - reach) : x + reach + 1]
+    return float(np.percentile(part, share))
+
+
+class Limb:
+    """Distances along an arm. They reveal whether it reaches into the room."""
+
+    def __init__(self, depth, arm, size):
+        wrist, elbow, _, shoulder = arm
+        # Just before the wrist, where the sleeve is still wide enough to be measured.
+        self.wrist = sample(depth, elbow + 0.88 * (wrist - elbow), size)
+        self.elbow = sample(depth, elbow, size)
+        self.shoulder = None if shoulder is None else sample(depth, shoulder, size)
+        # The forearm continues into the hand at its own slope.
+        slope = np.clip((self.wrist - self.elbow) / 0.88, -0.3, 0.3)
+        self.hand = self.wrist + 0.4 * slope
+
+    def direction(self, arm, size, lens=None):
+        """Unit vector along the arm, and how far the arm is from being bent."""
+        focal, center = geometry.intrinsics(size, lens)
+        wrist, elbow, _, shoulder = arm
+
+        def place(p, z):
+            return np.r_[(p - center) / focal * z, z]
+
+        end = place(elbow + 0.88 * (wrist - elbow), self.wrist)
+        joint = place(elbow, self.elbow)
+        fore = end - joint
+        fore /= max(1e-6, np.linalg.norm(fore))
+        if shoulder is None or self.shoulder is None:
+            return fore, 0.6
+        whole = end - place(shoulder, self.shoulder)
+        whole /= max(1e-6, np.linalg.norm(whole))
+        straight = float(fore @ whole)
+        # The whole arm is the longer and therefore steadier lever when straight.
+        share = np.clip((straight - 0.7) / 0.2, 0, 1) * 0.6
+        mixed = (1 - share) * fore + share * whole
+        return mixed / np.linalg.norm(mixed), float(np.clip(straight, 0.3, 1))
+
+
+def fuse(ray, limb, trust, span):
+    """Correct the finger's slope in depth with the arm behind it.
+
+    A small hand shows its direction across the picture well, but hardly whether it
+    points away from the camera or toward it. The arm is a much longer lever.
+    """
+    ray = ray / max(1e-9, np.linalg.norm(ray))
+    share = float(np.clip((95 - span) / 50, 0.15, 1.0)) * min(1.0, trust + 0.1)
+    a, b = np.linalg.norm(ray[:2]), np.linalg.norm(limb[:2])
+    if a > 0.4 and b > 0.4:
+        along = float(ray[:2] @ limb[:2]) / (a * b)
+        if along < 0.3:
+            return ray  # The wrist is bent, so the arm tells little.
+        slope = (1 - share) * np.arcsin(ray[2]) + share * np.arcsin(limb[2])
+        return np.r_[ray[:2] / a * np.cos(slope), np.sin(slope)]
+    mixed = (1 - share) * ray + share * limb
+    length = np.linalg.norm(mixed)
+    return ray if length < 0.3 else mixed / length
+
+
+def at_hand(depth, joints, size, limb=None):
+    """Distance of the hand in the map's own scale."""
+    points = [joints[[0, 5, 9, 13, 17]].mean(0), *joints[[0, 5, 9]]]
+    near = min(sample(depth, p, size, 1, 40) for p in points)
+    # The map often misses a small hand and shows what lies behind it instead.
+    if limb is not None and abs(near - limb.hand) > 0.12 * limb.hand:
+        return limb.hand
+    return near
+
+
+STEPS = np.geomspace(0.06, 7.0, 90)
+RNG = np.random.default_rng(0)
+# Unit offsets of the finger directions that are tried around the measured one.
+CONE = np.vstack([[0, 0], RNG.normal(size=(40, 2)).clip(-2, 2)])
+# Remaining error of the finger direction in degrees, across and along the view.
+ACROSS, ALONG = 3.0, 8.0
+
+
+def bundle(ray):
     ray = ray / max(1e-9, np.linalg.norm(ray))
     side = np.array([-ray[1], ray[0], 0.0])
-    length = np.linalg.norm(side)
-    # Looking straight along the camera axis both directions are measured alike.
-    side = side / length if length > 0.15 else np.array([1.0, 0.0, 0.0])
+    if np.linalg.norm(side) < 0.15:
+        side = np.array([1.0, 0.0, 0.0])
+        spread = (ACROSS + ALONG) / 2, (ACROSS + ALONG) / 2
+    else:
+        spread = ACROSS, ALONG
     side = side - (side @ ray) * ray
     side /= np.linalg.norm(side)
     tilt = np.cross(ray, side)
-    offsets = offsets / np.maximum(1e-9, np.linalg.norm(offsets, axis=1, keepdims=True))
-    ahead = offsets @ ray
-    across = np.degrees(np.arctan2(np.abs(offsets @ side), ahead))
-    along = np.degrees(np.arctan2(np.abs(offsets @ tilt), ahead))
-    limit = ACROSS if length > 0.15 else (ACROSS + ALONG) / 2
-    return across / limit, along / ALONG, ahead > 0
+    a, b = np.radians(CONE * spread).T
+    rays = ray + np.outer(np.tan(a), side) + np.outer(np.tan(b), tilt)
+    return rays / np.linalg.norm(rays, axis=1, keepdims=True)
 
 
-def hit(objects, tip, ray, size, lens=None, previous=None):
-    """The object the finger really points at in the room, or None.
+def land(depth, tip, rays, size, lens=None):
+    """Walk along the rays until they pass through a visible surface.
 
-    Every candidate is placed at its own distance. An object that only lines up with
-    the finger in the flat picture is far off the ray in 3D and is not selected.
+    Returns the pixel each ray lands on and its distance from the finger, NaN where a
+    ray leaves the picture or never touches anything.
     """
+    h, w = depth.shape
     focal, center = geometry.intrinsics(size, lens)
-    best = None
-    for o in objects:
-        if o.depth is None:
-            continue
+    points = tip + rays[:, None] * STEPS[None, :, None]
+    z = points[..., 2]
+    ahead = z > 0.12
+    pixels = points[..., :2] / np.maximum(z, 0.12)[..., None] * focal + center
+    cells = np.floor(pixels * [w, h] / size).astype(int)
+    seen = ahead & np.all((cells >= 0) & (cells < [w, h]), axis=2)
+    # Nothing is known once a ray has left the picture.
+    seen = np.logical_and.accumulate(seen, axis=1)
+    surface = depth[np.clip(cells[..., 1], 0, h - 1), np.clip(cells[..., 0], 0, w - 1)]
+    gap = z - surface
+    crossed = np.zeros_like(seen)
+    # From in front of the surface to just behind it. A larger jump means the ray
+    # passed behind a nearer object and may still land further on.
+    limit = 0.12 + 1.5 * np.diff(STEPS)
+    # A hand close to its target can already measure slightly behind the surface.
+    gap[:, 0] = np.where(
+        (gap[:, 0] >= 0) & (gap[:, 0] < 0.12 * tip[2]), -1e-6, gap[:, 0]
+    )
+    crossed[:, 1:] = (
+        seen[:, 1:] & (gap[:, :-1] < 0) & (gap[:, 1:] >= 0) & (gap[:, 1:] < limit)
+    )
+    first = np.argmax(crossed, axis=1)
+    hit = crossed.any(axis=1)
+    rows = np.arange(len(rays))
+    spots = np.where(hit[:, None], pixels[rows, first], np.nan)
+    return spots, np.where(hit, STEPS[first], np.nan)
+
+
+def nearness(objects, spots, size):
+    """Share of landing pixels each object explains, fading with distance to its box."""
+    shares = np.zeros((len(objects), len(spots)))
+    for i, o in enumerate(objects):
         x, y, r, b = o.box
-        grid = np.array(
-            [
-                (a, c)
-                for a in np.linspace(x, r, 7)[1:-1]
-                for c in np.linspace(y, b, 7)[1:-1]
-            ]
-        )
-        grid = np.array([p for p in grid if o.on_surface(p)])
-        if not len(grid):
-            continue
-        # The tip or hand itself is never a target.
-        points = np.column_stack([(grid - center) / focal, np.ones(len(grid))])
-        offsets = points * o.depth - tip
-        reach = np.linalg.norm(offsets, axis=1)
-        across, along, ahead = deviation(ray, offsets)
-        cost = np.where(ahead & (reach > 0.03), across**2 + along**2, np.inf)
-        k = int(np.argmin(cost))
-        # Prefer the middle of the object among nearly equal candidates.
-        value = float(cost[k])
-        limit = 1.5 if o is previous else 1.0
-        if value > limit:
-            continue
-        middle = np.array([(x + r) / 2, (y + b) / 2])
-        centered = deviation(
-            ray,
-            (np.r_[(middle - center) / focal, 1.0] * o.depth - tip)[None],
-        )
-        value += 0.25 * min(4.0, float(centered[0][0] ** 2 + centered[1][0] ** 2))
-        if o is previous:
-            value *= 0.6
-        if best is None or value < best[0]:
-            best = value, o, grid[k]
-    return (best[1], best[2]) if best else (None, None)
+        out = np.maximum(0, np.maximum([x, y] - spots, spots - [r, b]))
+        away = np.linalg.norm(out, axis=1) / (SNAP * size[0])
+        # A small object is a more likely target than the furniture around it.
+        prior = 1 / (0.05 + np.sqrt(pointing.area(o.box) / (size[0] * size[1])))
+        shares[i] = prior * np.exp(-0.5 * away**2) * (away < 2)
+    return shares / np.maximum(4.0, shares.sum(0))
+
+
+SNAP = 0.05  # Snap distance as a share of the picture width.
+LARGE = 0.2  # Anything filling more of the picture is background, not a target.
+
+
+class Sight3D:
+    """Collect evidence over time for what the finger is aimed at."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.stamp = None
+        self.votes = {}
+        self.hits = 0.0
+        self.spot = None
+
+    def update(self, stamp, objects, spots, size):
+        """Return the chosen object and landing pixel, or None for either."""
+        keep = 0.0
+        if self.stamp is not None and 0 <= stamp - self.stamp < 0.4:
+            keep = float(np.exp(-(stamp - self.stamp) / 0.22))
+        else:
+            self.reset()
+        self.stamp = stamp
+        good = spots[np.isfinite(spots[:, 0])]
+        self.hits = keep * self.hits + (1 - keep) * len(good) / len(spots)
+        objects = [
+            o for o in objects if pointing.area(o.box) < LARGE * size[0] * size[1]
+        ]
+        shares = nearness(objects, good, size).sum(1) / len(spots)
+        fresh = {o.id: v for o, v in zip(objects, shares)}
+        self.votes = {
+            k: keep * self.votes.get(k, 0) + (1 - keep) * v for k, v in fresh.items()
+        }
+        if self.hits < HITS or not len(good):
+            self.spot = None
+            return None, None
+        middle = np.median(good, axis=0)
+        near = self.spot is not None and np.linalg.norm(middle - self.spot) < 200
+        self.spot = self.spot + (1 - keep) * (middle - self.spot) if near else middle
+        best = max(objects, key=lambda o: self.votes[o.id], default=None)
+        if best is None or self.votes[best.id] < CHOOSE * self.hits:
+            return None, self.spot
+        return best, self.spot
+
+
+HITS = 0.4  # Share of plausible directions that must reach a surface.
+CHOOSE = 0.2  # Evidence needed to name an object rather than show only the spot.
 
 
 def on_screen(ray, uv, was=False):
