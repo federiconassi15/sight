@@ -100,3 +100,7 @@ class Dual:
         if found is not None and getattr(self.args, "hot", False):
             return combine([], found)
         return combine(self.primary(frame), found or [])
+
+    def both(self, crop):
+        """Both detectors on a part, without touching the whole picture's masks."""
+        return combine(self.primary(crop), self.second(crop) if self.second else [])

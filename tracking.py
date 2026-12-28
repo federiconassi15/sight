@@ -248,46 +248,69 @@ def shift_boxes(before, after, boxes):
     return updated
 
 
-def rescan(frame, focus, predict, base):
-    """Run the same detector on the original pixels around the hand or selected box."""
+VAGUE = {"gadget", "thing", "object", "device", "equipment"}
+CORNERS = ((0, 0), (1, 1), (1, 0), (0, 1))
+TILE = 0.58  # Share of the width and height seen in one close look.
+REMEMBER = 12  # Seconds a small find stays while the picture there is unchanged.
+
+
+def merge(found, row, sure=0.0):
+    """Add a close-up result unless the same thing is known at least as well."""
+    box, _, conf = row
+    old = max(found, key=lambda other: overlap(other[0], box), default=None)
+    if old is not None and overlap(old[0], box) > 0.48:
+        if old[1].lower() not in VAGUE and conf <= old[2] + sure:
+            return False
+        found.remove(old)
+    found.append(row)
+    return True
+
+
+def closeup(frame, crop, predict):
+    """Things the detector finds in one part of the picture at full resolution."""
     h, w = frame.shape[:2]
+    a, t, c, d = crop
+    rows = []
+    for (i, j, k, l), word, conf in clean(predict(frame[t:d, a:c])):
+        if word.lower() in VAGUE | {"person", "hand", "face", "human hand"}:
+            continue
+        if conf < 0.3 or (k - i) * (l - j) > 0.91 * (c - a) * (d - t):
+            continue
+        # Things cut off by the crop have a wrong shape and often a wrong name.
+        if (
+            (i < 4 and a > 0)
+            or (j < 4 and t > 0)
+            or (k > c - a - 4 and c < w)
+            or (l > d - t - 4 and d < h)
+        ):
+            continue
+        rows.append(((i + a, j + t, k + a, l + t), word, conf))
+    return rows
+
+
+def around(focus, shape):
+    """Crop around the hand or selected box, None when a closer look is pointless."""
+    h, w = shape[:2]
     x, y, r, b = focus
     width = max(144, max(r - x, b - y) * 1.75)
     a, t = max(0, int((x + r - width) / 2)), max(0, int((y + b - width) / 2))
     c, d = min(w, int((x + r + width) / 2)), min(h, int((y + b + width) / 2))
     if min(c - a, d - t) < 60 or (c - a) * (d - t) > h * w * 0.62:
-        return base
-    found = list(base)
-    for (i, j, k, l), word, conf in clean(predict(frame[t:d, a:c])):
-        if (
-            word.lower()
-            in {
-                "person",
-                "hand",
-                "face",
-                "gadget",
-                "thing",
-                "object",
-                "human hand",
-                "device",
-            }
-            or conf < 0.45
-        ):
-            continue
-        box = (i + a, j + t, k + a, l + t)
-        if (k - i) * (l - j) > 0.91 * (c - a) * (d - t):
-            continue
-        old = max(found, key=lambda row: overlap(row[0], box), default=None)
-        if old is not None and overlap(old[0], box) > 0.48:
-            if (
-                old[1].lower() in {"gadget", "thing", "object", "device", "equipment"}
-                or conf > old[2]
-            ):
-                found.remove(old)
-            else:
-                continue
-        found.append((box, word, conf))
-    return found
+        return None
+    return a, t, c, d
+
+
+def small_thing(box, shape):
+    """Whether something is small enough to be missed in the whole picture."""
+    return max(box[2] - box[0], box[3] - box[1]) < 0.2 * shape[1]
+
+
+def corner(turn, shape):
+    """One of four overlapping parts that together cover the picture."""
+    h, w = shape[:2]
+    x, y = CORNERS[turn % 4]
+    a, t = int(x * (1 - TILE) * w), int(y * (1 - TILE) * h)
+    return a, t, min(w, a + int(TILE * w) + 1), min(h, t + int(TILE * h) + 1)
 
 
 def looks_same(before, after, box):
@@ -302,7 +325,9 @@ def looks_same(before, after, box):
 
 class Objects:
     def __init__(self, predict, args):
-        self.close = (0, None, [])
+        self.close = []  # Time, picture and row of things only seen up close.
+        self.sweep = None
+        self.turn = 0
         self.args = args
         self.key = None
         self.last = 0
@@ -316,13 +341,15 @@ class Objects:
         detail = getattr(self.args, "detail", False)
         self.reused = False
         focus = getattr(self.args, "focus", None)
-        zoom = (
-            focus is not None
-            and monotonic() > self.zoom
-            and not getattr(self.args, "hot", False)
-        )
+        if self.sweep is None:
+            self.sweep = monotonic() + 0.7
+        cool = not getattr(self.args, "hot", False)
+        zoom = cool and focus is not None and monotonic() > self.zoom
+        # Otherwise small things are looked for in one part of the picture at a time.
+        sweep = cool and not zoom and monotonic() > self.sweep
         if (
             not zoom
+            and not sweep
             and self.key is not None
             and detail == self.detail
             and monotonic() - self.last < 0.38
@@ -351,23 +378,42 @@ class Objects:
         self.key = small
         self.detail = detail
         out = []
-        detected = self.predict(frame)
-        if zoom:
-            wide = detected
-            detected = rescan(
-                frame, focus, getattr(self.predict, "primary", self.predict), wide
-            )
-            fresh = [row for row in detected if row not in wide]
-            self.close = (monotonic(), frame, fresh)
-            self.zoom = monotonic() + getattr(self.args, "focus_every", 0.62)
-        elif monotonic() - self.close[0] < 1.6:
-            # Things only seen up close stay while the picture there is unchanged.
-            detected = list(detected) + [
+        detected = list(self.predict(frame))
+        crop = around(focus, frame.shape) if zoom else None
+        if sweep:
+            crop = corner(self.turn, frame.shape)
+            self.turn += 1
+        now = monotonic()
+        fresh = []
+        if crop is not None:
+            fresh = [
                 row
-                for row in self.close[2]
-                if all(overlap(row[0], other[0]) < 0.45 for other in detected)
-                and looks_same(self.close[1], frame, row[0])
+                for row in closeup(
+                    frame, crop, getattr(self.predict, "both", self.predict)
+                )
+                if (zoom or small_thing(row[0], frame.shape))
+                and row[2] > 0.45
+                or any(overlap(row[0], old[2][0]) > 0.5 for old in self.close)
             ]
+        took = monotonic() - now
+        now += took
+        if zoom:
+            self.zoom = now + getattr(self.args, "focus_every", 0.62)
+        if zoom or sweep:
+            self.sweep = now + 0.7 + 5 * took
+        a, t, c, d = crop or (0, 0, 0, 0)
+        self.close = [
+            (stamp, image, row)
+            for stamp, image, row in self.close
+            if now - stamp < REMEMBER
+            and not (  # Looked at again just now.
+                row[0][0] >= a and row[0][1] >= t and row[0][2] <= c and row[0][3] <= d
+            )
+            and looks_same(image, frame, row[0])
+        ] + [(now, frame, row) for row in fresh]
+        for _, _, row in self.close:
+            # The whole picture names what it sees clearly. Close looks add the rest.
+            merge(detected, row, 0.25)
         for box, label, score in clean(detected):
             old = max(
                 (b for b in self.previous if b[1] == label),

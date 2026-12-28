@@ -20,7 +20,7 @@ from extras import World
 from palms import Palms, arm_view, palm_span, same_hand
 from scene import Item, Scene
 from test_sight import pose
-from tracking import Objects
+from tracking import Objects, corner
 from vision import HandFrames
 from vocabulary import THINGS
 
@@ -171,6 +171,43 @@ class WordTests(unittest.TestCase):
         self.assertEqual([r[1] for r in found(frame)], ["shelf", "cup"])
         found.last, found.key = 0, None
         self.assertEqual([r[1] for r in found(255 - frame)], ["shelf"])
+
+
+class SweepTests(unittest.TestCase):
+    def test_small_things_are_found_part_by_part_and_remembered(self):
+        clock = [10.0]
+        frame = np.random.default_rng(1).integers(0, 255, (72, 128, 3), np.uint8)
+        frame = cv.resize(frame, (1280, 720))
+        small = [(100, 90, 130, 120), (1150, 600, 1190, 640), (600, 340, 640, 380)]
+
+        def predict(im):
+            if im.shape == frame.shape:
+                return []
+            rows = []
+            for x, y, r, b in small:
+                spot = cv.matchTemplate(im, frame[y:b, x:r], cv.TM_SQDIFF)
+                worst, _, (i, j), _ = cv.minMaxLoc(spot)
+                if worst < 1000:
+                    rows.append(((i, j, i + r - x, j + b - y), "cup", 0.6))
+            return rows
+
+        with patch("tracking.monotonic", lambda: clock[0]):
+            found = Objects(predict, SimpleNamespace())
+            for _ in range(8):
+                rows = found(frame)
+                clock[0] += 0.8
+            self.assertEqual(sorted(r[0] for r in rows), sorted(small))
+            changed = frame.copy()
+            changed[80:130, 90:140] = 0  # The first cup is taken away.
+            rows = found(changed)
+        self.assertEqual(sorted(r[0] for r in rows), sorted(small[1:]))
+
+    def test_corners_cover_the_picture(self):
+        seen = np.zeros((720, 1280), bool)
+        for turn in range(4):
+            a, t, c, d = corner(turn, seen.shape)
+            seen[t:d, a:c] = True
+        self.assertTrue(seen.all())
 
 
 class HipTests(unittest.TestCase):

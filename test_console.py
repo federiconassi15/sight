@@ -15,7 +15,7 @@ from people import Gallery
 from runtime import pull
 from scene import Item, Scene
 from test_sight import pose
-from tracking import rescan
+from tracking import around, closeup, merge
 
 
 class LiveTests(unittest.TestCase):
@@ -157,12 +157,11 @@ class LiveTests(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_rescan(self):
-        result = rescan(
-            self.frame,
-            (200, 200, 280, 280),
-            lambda _: [((32, 32, 112, 112), "mouse", 0.82)],
-            [((200, 200, 280, 280), "gadget", 0.9)],
-        )
+        crop = around((200, 200, 280, 280), self.frame.shape)
+        predict = lambda _: [((32, 32, 112, 112), "mouse", 0.82)]
+        result = [((200, 200, 280, 280), "gadget", 0.9)]
+        for row in closeup(self.frame, crop, predict):
+            merge(result, row)
         self.assertEqual(result, [((200, 200, 280, 280), "mouse", 0.82)])
 
     def test_votes(self):
