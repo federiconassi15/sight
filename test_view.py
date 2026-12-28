@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2 as cv
@@ -123,6 +125,59 @@ class PostureTests(unittest.TestCase):
         focus, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)
         self.assertIsNone(focus)
         self.assertGreater(pos[0], 920)
+
+    def test_fit_prefers_what_the_poses_hit(self):
+        items = [
+            Item(1, (600, 320, 680, 400), "cup", 0.9, 1),
+            Item(2, (1000, 320, 1080, 400), "book", 0.9, 1),
+        ]
+        ray = np.array([0.45, 0.0, 1.0]) / np.linalg.norm([0.45, 0.0, 1.0])
+        rays = np.tile(ray, (posture.COUNT, 1))
+        weights = np.full(posture.COUNT, 1 / posture.COUNT)
+        away = [3.0, 3.0]
+        shares, _ = depth.fit(
+            items, away, np.array([-0.1, 0, 1.0]), rays, weights, SIZE
+        )
+        self.assertGreater(shares[1], 0.8)
+        self.assertLess(shares[0], 0.05)
+        shares, _ = depth.fit(items, away, np.zeros(3), -rays, weights, SIZE)
+        self.assertLess(shares.sum(), 0.05)
+
+    def test_room_is_averaged_and_moved_things_are_learned(self):
+        rng = np.random.default_rng(3)
+        true = np.linspace(2, 4, 64 * 64).reshape(64, 64)
+        noisy = lambda r: r * np.exp(rng.normal(0, 0.1) + rng.normal(0, 0.03, r.shape))
+        shape = lambda r: np.log(r / true) - np.median(np.log(r / true))
+        room = depth.Room()
+        for _ in range(12):
+            seen, scaled = room.update(noisy(true))
+        self.assertTrue(scaled)
+        self.assertLess(shape(seen).std(), 0.013)
+        moved = true.copy()
+        moved[10:20, 10:20] = 1.0
+        seen, _ = room.update(noisy(moved))
+        self.assertLess(np.median(seen[10:20, 10:20] / seen[30:40, 10:20]), 0.5)
+        for _ in range(12):
+            seen, _ = room.update(noisy(moved))
+        self.assertLess(
+            np.abs(np.diff(np.log(seen[10:20, 10:20]), axis=0)).mean(), 0.03
+        )
+        _, scaled = room.update(true[::-1, ::-1] ** 2)
+        self.assertFalse(scaled)
+
+    def test_style_is_learned_and_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "style.json"
+            style = posture.Style(path)
+            counted = 0
+            for k in range(10):
+                for n in range(30):
+                    counted += style.watch(k * 5 + n / 24, k % 2, -1.0)
+            self.assertEqual(counted, 10)
+            self.assertLess(style.share, 0.2)
+            self.assertLess(posture.Style(path).share, 0.2)
+            path.write_text("broken")
+            self.assertAlmostEqual(posture.Style(path).share, posture.BY_EYE)
 
     def test_eye_is_part_of_the_arm(self):
         p = np.zeros((133, 2))

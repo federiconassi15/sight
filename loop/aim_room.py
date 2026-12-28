@@ -172,7 +172,7 @@ def measure(rng, room, empty, person):
 HAND = (7.0, 11.0)
 
 
-def trial(rng, style, aim=None, gone=False):
+def trial(rng, style, aim=None, gone=False, habit=None):
     """One person pointing at one object. None if the pose cannot be seen.
 
     With gone the target is something beside the picture, so any name is wrong.
@@ -231,10 +231,18 @@ def trial(rng, style, aim=None, gone=False):
     fused = depth.fuse(ray, *limb.direction(arm, SIZE), span)
     sight = depth.Sight3D()
     if aim is None:
-        tips, rays, weights = posture.poses(arm, limb, joints[8], ray, SIZE)
+        tips, rays, weights = posture.poses(
+            arm, limb, joints[8], ray, SIZE, share=habit and habit.share
+        )
         line = posture.middle(rays, weights)
-        spots, _ = depth.land(clean, tips, rays, SIZE)
-        got, spot = sight.update(0, items, spots, SIZE, weights)
+        top, shares = posture.likeliest(weights)
+        spots, _ = depth.land(clean, tips[top], rays[top], SIZE)
+        away = [depth.distance(clean, o, SIZE) for o in items]
+        chances, explains = depth.fit(items, away, tips, rays, weights, SIZE)
+        if habit:
+            habit.learn(habit.evidence(weights, explains))
+        fits = {o.id: v for o, v in zip(items, chances)}
+        got, spot = sight.update(0, items, spots, SIZE, shares, fits)
     else:
         line = aim(fused, limb, arm, tip, SIZE)
         for n in range(8):
@@ -265,6 +273,33 @@ AIMS = {
 SHARE = {"eye": 0.75, "finger": 0.25}
 
 
+def user(job):
+    """One simulated user whose way of aiming is learned from gesture to gesture."""
+    seed, style = job
+    habit = posture.Style()
+    rng = np.random.default_rng([seed, 5])
+    rows = []
+    while len(rows) < 24:
+        row = trial(rng, style, habit=habit)
+        if row:
+            rows.append(row)
+    return np.array(rows, float)
+
+
+def learned(users, seed, pool):
+    """Scores of the first gestures and after about ten of them."""
+    for style in SHARE:
+        jobs = [(seed * 100_000 + i, style) for i in range(users)]
+        rows = np.array(pool.map(user, jobs, 2))
+        for name, part in (("first 4", rows[:, :4]), ("after 10", rows[:, 10:])):
+            right, wrong, aim, _ = np.moveaxis(part, 2, 0)
+            print(
+                f"{name:12s} aims by {style:6s}  n {right.size}  right {right.mean():.2f}"
+                f"  wrong {wrong.mean():.2f}  aim_deg {np.median(aim):.2f}",
+                flush=True,
+            )
+
+
 def run(trials=600, seed=0, name="app", pool=None):
     out = {}
     for style in (*SHARE, "gone"):
@@ -287,7 +322,11 @@ def main():
 
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    with Pool(4) as pool:
+    with Pool(2) as pool:
+        if sys.argv[3:] in ([], ["learned"]):
+            learned(max(4, count // 15), seed, pool)
+        if sys.argv[3:] == ["learned"]:
+            return
         for name in sys.argv[3:] or AIMS:
             for style, row in run(count, seed, name, pool).items():
                 text = "  ".join(f"{k} {v:.2f}" for k, v in row.items())

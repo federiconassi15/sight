@@ -89,12 +89,15 @@ class Console:
         self.mask = Job()
         self.range = Job()
         self.depth = depth.Depth()
+        self.room = depth.Room()
         self.on_screen = False
         self.map = None
         self.map_time = 0
         self.pending = False
         self.reference = None
         self.reacher = depth.Sight3D()
+        self.style = posture.Style(pt.HOME / "style.json")
+        self.ranges = None, {}
         self.update = Job()
         self.faces = people.Faces(self.accelerated)
         self.motion = Motion()
@@ -706,7 +709,13 @@ class Console:
             aim, weights = metric[1], None
             tips, rays = tip, depth.bundle(aim)
             guess = limb and posture.poses(
-                limb[1], limb[0], p[8], finger, size, self.lens.params
+                limb[1],
+                limb[0],
+                p[8],
+                finger,
+                size,
+                self.lens.params,
+                self.style.share,
             )
             if guess:
                 # Every arm pose that fits what is seen has its own say.
@@ -715,17 +724,36 @@ class Console:
             elif limb is not None:
                 aim = depth.sightline(aim, *limb, tip, size, self.lens.params)
                 rays = depth.bundle(aim)
-            spots, _ = depth.land(room, tips, rays, size, self.lens.params)
+            if guess:
+                top, shares = posture.likeliest(weights)
+                spots, _ = depth.land(
+                    room, tips[top], rays[top], size, self.lens.params
+                )
+            else:
+                shares = None
+                spots, _ = depth.land(room, tips, rays, size, self.lens.params)
             ahead = [
                 o
                 for o in objects
                 if not any(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17))
             ]
-            focus, pos = self.reacher.update(stamp, ahead, spots, size, weights)
+            fits = None
+            if guess:
+                away = [self.away_from(o, room, size) for o in ahead]
+                chances, explains = depth.fit(
+                    ahead, away, tips, rays, weights, size, self.lens.params
+                )
+                fits = {o.id: v for o, v in zip(ahead, chances)}
+            focus, pos = self.reacher.update(stamp, ahead, spots, size, shares, fits)
+            if guess:
+                best = max(self.reacher.votes, key=self.reacher.votes.get, default=None)
+                self.style.watch(stamp, best, self.style.evidence(weights, explains))
+            if focus is not None and pos is None:
+                pos = np.array(focus.box, float).reshape(2, 2).mean(0)
             if focus is not None:
                 x, y, r, b = focus.box
                 pos = np.clip(pos, [x, y], [r - 1, b - 1])
-                away = depth.distance(room, focus, size)
+                away = self.away_from(focus, room, size)
                 self.caption = f"{focus.name}   {away:.1f} m from camera"
                 self.away = away
             elif pos is not None:
@@ -735,6 +763,16 @@ class Console:
             else:
                 self.caption = "Nothing in view that way"
         return focus, pos
+
+    def away_from(self, item, room, size):
+        """Distance of an object, measured once per depth map."""
+        key = item.id, *(v // 8 for v in item.box)
+        if self.ranges[0] is not room:
+            self.ranges = room, {}
+        known = self.ranges[1]
+        if key not in known:
+            known[key] = depth.distance(room, item, size)
+        return known[key]
 
     def survey(self, frame, hands):
         """Refresh the depth map often while pointing and rarely otherwise."""
@@ -763,13 +801,14 @@ class Console:
             )
 
     def scan(self, frame, seen, arms, old=()):
-        room = self.depth(frame)
+        # Only this job uses the room memory, so it needs no lock.
+        room, scaled = self.room.update(self.depth(frame))
         size = np.array(frame.shape[1::-1])
         limbs = [(arm, depth.Limb(room, arm, size)) for arm in arms]
         for arm, limb in limbs:
             for before, known in old:
                 if distance(before[0], arm[0]) < 0.08 * size[0]:
-                    limb.settle(known)
+                    limb.settle(known, scaled=scaled)
                     break
         found = {}
         for i, p in seen.items():
