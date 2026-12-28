@@ -143,6 +143,28 @@ class PostureTests(unittest.TestCase):
         shares, _ = depth.fit(items, away, np.zeros(3), -rays, weights, SIZE)
         self.assertLess(shares.sum(), 0.05)
 
+    def test_room_is_averaged_and_moved_things_are_learned(self):
+        rng = np.random.default_rng(3)
+        true = np.linspace(2, 4, 64 * 64).reshape(64, 64)
+        noisy = lambda r: r * np.exp(rng.normal(0, 0.1) + rng.normal(0, 0.03, r.shape))
+        shape = lambda r: np.log(r / true) - np.median(np.log(r / true))
+        room = depth.Room()
+        for _ in range(12):
+            seen, scaled = room.update(noisy(true))
+        self.assertTrue(scaled)
+        self.assertLess(shape(seen).std(), 0.013)
+        moved = true.copy()
+        moved[10:20, 10:20] = 1.0
+        seen, _ = room.update(noisy(moved))
+        self.assertLess(np.median(seen[10:20, 10:20] / seen[30:40, 10:20]), 0.5)
+        for _ in range(12):
+            seen, _ = room.update(noisy(moved))
+        self.assertLess(
+            np.abs(np.diff(np.log(seen[10:20, 10:20]), axis=0)).mean(), 0.03
+        )
+        _, scaled = room.update(true[::-1, ::-1] ** 2)
+        self.assertFalse(scaled)
+
     def test_style_is_learned_and_kept(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "style.json"

@@ -89,6 +89,7 @@ class Console:
         self.mask = Job()
         self.range = Job()
         self.depth = depth.Depth()
+        self.room = depth.Room()
         self.on_screen = False
         self.map = None
         self.map_time = 0
@@ -794,13 +795,14 @@ class Console:
             )
 
     def scan(self, frame, seen, arms, old=()):
-        room = self.depth(frame)
+        # Only this job uses the room memory, so it needs no lock.
+        room, scaled = self.room.update(self.depth(frame))
         size = np.array(frame.shape[1::-1])
         limbs = [(arm, depth.Limb(room, arm, size)) for arm in arms]
         for arm, limb in limbs:
             for before, known in old:
                 if distance(before[0], arm[0]) < 0.08 * size[0]:
-                    limb.settle(known)
+                    limb.settle(known, scaled=scaled)
                     break
         found = {}
         for i, p in seen.items():

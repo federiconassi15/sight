@@ -31,6 +31,50 @@ class Depth:
         return raw
 
 
+class Room:
+    """Average the maps of a camera that stands still.
+
+    Every map comes with its own overall scale and wobbles by some percent. What did
+    not change is averaged, and everything is brought to the scale of that average.
+    """
+
+    KEEP = 24  # Number of maps the average reaches back.
+
+    def __init__(self):
+        self.mean = self.count = self.other = None
+
+    def update(self, room):
+        new = np.log(np.maximum(room, 0.05))
+        if self.mean is None or self.mean.shape != new.shape:
+            return self.restart(new, room)
+        gap = new - self.mean
+        shift = float(np.median(gap))
+        for _ in range(4):
+            # People who move must not decide about the scale.
+            same = np.abs(gap - shift) < 0.12
+            if same.mean() < 0.35:
+                return self.restart(new, room)
+            shift = float(np.mean(gap[same]))
+        new = new - shift
+        gap = new - self.mean
+        same = np.abs(gap) < 0.12
+        self.count = np.where(same, np.minimum(self.count + 1, self.KEEP), self.count)
+        self.mean = np.where(same, self.mean + gap / self.count, self.mean)
+        # What stays changed for several maps was moved and is learned anew.
+        steady = ~same & (np.abs(new - self.other[0]) < 0.08)
+        since = np.where(steady, self.other[1] + 1, 0)
+        moved = since >= 8
+        self.mean = np.where(moved, new, self.mean)
+        self.count = np.where(moved, 1, self.count)
+        self.other = new, np.where(moved, 0, since)
+        return np.exp(np.where(same, self.mean, new)).astype(np.float32), True
+
+    def restart(self, new, room):
+        self.mean, self.count = new, np.ones(new.shape)
+        self.other = new, np.zeros(new.shape)
+        return room, False
+
+
 def distance(depth, item, size):
     """Median distance of an object's own pixels."""
     h, w = depth.shape
@@ -93,13 +137,16 @@ class Limb:
         slope = np.clip((self.wrist - self.elbow) / 0.88, -0.3, 0.3)
         self.hand = self.wrist + 0.4 * slope
 
-    def settle(self, old, share=0.5):
-        """Average the shape of the arm over consecutive maps, whose scales differ."""
-        for name in ("elbow", "hand", "shoulder", "head"):
+    def settle(self, old, share=0.5, scaled=False):
+        """Average the arm over consecutive maps, only its shape if scales differ."""
+        wrist = self.wrist
+        for name in ("elbow", "hand", "shoulder", "head", "wrist"):
             now, before = getattr(self, name), getattr(old, name)
-            if now is not None and before is not None:
-                ratio = (1 - share) * now / self.wrist + share * before / old.wrist
-                setattr(self, name, ratio * self.wrist)
+            if now is None or before is None:
+                continue
+            if not scaled:
+                before = before / old.wrist * wrist
+            setattr(self, name, (1 - share) * now + share * before)
 
     def direction(self, arm, size, lens=None):
         """Unit vector along the arm, and how far the arm is from being bent."""

@@ -24,6 +24,9 @@ When ideas run out, stop and report the real score.
 | objects scored by fit and landing spot | 0.75 / 0.16 / 10.4 deg, unseen seed 102 | 0.09 |
 | same, way of aiming learned over 10 gestures | eye .88 / .08, finger .68 / .19, seed 103 | - |
 
+Averaging the maps of the still camera (`depth.Room`), real frames: near target 53 of 53
+after voting (52 before), hand distance spread 0.135 to 0.068 m.
+
 Seeds below 100 were used for tuning. Real frames of one room, used for tuning too: near
 target 49 of 53, second target 20 of 26, a far target from an arm at a slant 0 of 23.
 
@@ -50,6 +53,6 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
 ## Next
 
-1. Better distances: combine maps over time, body size and floor as a second scale.
+1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).
 3. In work on separate branches: names of objects, finger reading, update at start and speed.
