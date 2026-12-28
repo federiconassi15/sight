@@ -218,6 +218,43 @@ class LiveTests(unittest.TestCase):
         ui.key(ord("5"))
         self.assertIsNone(ui.identity.result)
 
+    def test_faces_stay_marked_between_slow_scans(self):
+        """A hot device looks for faces every 0.3 s and must not blink meanwhile."""
+        ui = self.ui
+        ui.key(ord("5"))
+        ui.identity.next = float("inf")
+        now = monotonic()
+        face = ((100, 100, 100, 100), np.ones(128))
+        for age, faces, marked in (
+            (0, [face], True),
+            (0.5, [face], True),
+            (0.5, [], True),
+            (0.9, [], False),
+        ):
+            ui.identity.result = (now if faces else now + 0.4, faces)
+            im = self.frame.copy()
+            ui.analyze(im, self.frame, now + age)
+            self.assertEqual(im.any(), marked, age)
+        ui.identity.result = (now, [face])
+        ui.analyze(im, self.frame, now)
+        ui.key(ord("5"))
+        ui.key(ord("5"))
+        im = self.frame.copy()
+        ui.analyze(im, self.frame, monotonic())
+        self.assertFalse(im.any())
+
+    def test_line_is_kept_without_targets(self):
+        ui = self.ui
+        ui.key(ord("3"))
+        ui.depth.available = True
+        hands = [(*pose(1), None)]
+        with patch.object(ui.range, "start") as start:
+            ui.survey(self.frame, hands)
+            start.assert_not_called()
+            ui.aiming = True
+            ui.survey(self.frame, hands)
+            start.assert_called_once()
+
     def test_core_controls(self):
         from display import LABELS
 

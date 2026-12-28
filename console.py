@@ -103,6 +103,7 @@ class Console:
         self.faces = people.Faces(self.accelerated)
         self.motion = Motion()
         self.face_since = 0
+        self.portraits = float("-inf"), []
         self.message = ""
         self.focus = self.frame = None
 
@@ -782,7 +783,9 @@ class Console:
             self.map = result[1]
             self.map_time = result[0]
             self.reference = None
-        if hands and self.flags[2] and self.flags[3] and self.depth.available:
+        # Without targets the line still needs the room.
+        needed = self.flags[3] and (self.flags[2] or self.aiming)
+        if hands and needed and self.depth.available:
             wait = 0.5 if self.aiming and not self.on_screen else 2.0
             if self.aiming and (
                 self.pending or self.map and self.point_uid not in self.map[1]
@@ -834,13 +837,17 @@ class Console:
             return
         self.identity.start(0.12 if not self.hot else 0.3, self.faces, frame)
         result = self.identity.result
-        if not result or result[0] < self.face_since or now - result[0] > 0.32:
+        if result and result[1]:
+            self.portraits = result
+        # One missed face or a slow scan must not make the marks blink.
+        when, faces = self.portraits
+        if when < self.face_since or now - when > 0.65:
             return
-        when, faces = result
+        fresh = result is self.portraits and now - when <= 0.32
         for (x, y, w, h), vector in faces:
             cv.rectangle(im, (x, y), (x + w, y + h), CYAN, 1)
             tag(im, x, max(0, y - 23), self.gallery.match(vector), CYAN, INK)
-            if len(faces) == 1 and min(w, h) >= 80:
+            if fresh and len(faces) == 1 and min(w, h) >= 80:
                 self.enroll = (when, vector)
 
     def draw(self, frame, data, status, fps, stamp, now):
