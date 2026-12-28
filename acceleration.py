@@ -52,7 +52,16 @@ def engine_path(key):
 
     if key.startswith("body-"):
         key = "xl384-" + key
+    if key.startswith("objects-"):
+        key = "things-" + key  # Rebuilt once with the reduced vocabulary.
     return CACHE / f"{key}-{trt.__version__}.engine"
+
+
+def usable_path(key):
+    """The engine to load, an earlier build when the current one is missing."""
+    path = engine_path(key)
+    older = path.with_name(path.name.removeprefix("things-"))
+    return older if not path.exists() and older.exists() else path
 
 
 def cuda_runtime():
@@ -107,7 +116,7 @@ class Engine:
         self.logger = trt.Logger(trt.Logger.WARNING)
         self.runtime = trt.Runtime(self.logger)
         self.engine = self.runtime.deserialize_cuda_engine(
-            engine_path(key).read_bytes()
+            usable_path(key).read_bytes()
         )
         if self.engine is None:
             raise RuntimeError("Cannot deserialize " + key)
@@ -298,6 +307,8 @@ def unpack(rows, names, shape, gain, x, y, threshold):
 def object_predictor(args):
     import json
 
+    from vocabulary import THINGS
+
     names = json.loads((CACHE / "names.json").read_text())
     models = {}
 
@@ -309,9 +320,10 @@ def object_predictor(args):
         engine = models[size]
         blob, gain, x, y = letterbox(frame, size, engine.host[engine.input])
         boxes, confidence, classes = models[size].run(blob)
-        return decode_objects(
+        rows = decode_objects(
             boxes, confidence, classes, names, frame.shape, gain, x, y, args.conf
         )
+        return [row for row in rows if row[1] in THINGS]
 
     return predict
 

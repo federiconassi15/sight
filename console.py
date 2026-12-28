@@ -86,6 +86,7 @@ class Console:
         self.depth = depth.Depth()
         self.on_screen = False
         self.map = None
+        self.map_time = 0
         self.pending = False
         self.reference = None
         self.reacher = depth.Sight3D()
@@ -642,7 +643,14 @@ class Console:
         self.focus = focus or (self.pin if self.pin in self.scene.visible else None)
         self.args.focus = None
         self.args.focus_every = 0.62 if self.focus or self.aiming else 2.0
-        if self.focus:
+        if candidates and pos is not None and not self.on_screen:
+            # Look closer at the spot the finger reaches, small things are named there.
+            reach = 0.09 * size[0]
+            x, y = np.clip(pos, 0, size)
+            self.args.focus = tuple(
+                int(v) for v in (x - reach, y - reach, x + reach, y + reach)
+            )
+        elif self.focus:
             self.args.focus = self.focus.box
         elif hands and self.flags[2]:
             # Look for a held object now and then, more often while pointing.
@@ -726,6 +734,7 @@ class Console:
         if result:
             self.range.result = None
             self.map = result[1]
+            self.map_time = result[0]
             self.reference = None
         if hands and self.flags[2] and self.flags[3] and self.depth.available:
             wait = 0.5 if self.aiming and not self.on_screen else 2.0
@@ -735,14 +744,20 @@ class Console:
                 wait = 0.1
             seen = {i: hands[k][0] for k, i in enumerate(self.hand_ids[: len(hands)])}
             arms = getattr(self.args, "arms", (0, []))[1]
+            old = self.map[2] if self.map and monotonic() - self.map_time < 1.5 else []
             self.range.start(
-                wait * (2 if self.hot else 1), self.scan, frame, seen, arms
+                wait * (2 if self.hot else 1), self.scan, frame, seen, arms, old
             )
 
-    def scan(self, frame, seen, arms):
+    def scan(self, frame, seen, arms, old=()):
         room = self.depth(frame)
         size = np.array(frame.shape[1::-1])
         limbs = [(arm, depth.Limb(room, arm, size)) for arm in arms]
+        for arm, limb in limbs:
+            for before, known in old:
+                if distance(before[0], arm[0]) < 0.08 * size[0]:
+                    limb.settle(known)
+                    break
         found = {}
         for i, p in seen.items():
             arm = attach(p, arms)

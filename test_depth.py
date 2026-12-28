@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import cv2 as cv
 import numpy as np
 
 import autocal
@@ -19,7 +20,9 @@ from extras import World
 from palms import Palms, arm_view, palm_span, same_hand
 from scene import Item
 from test_sight import pose
+from tracking import Objects
 from vision import HandFrames
+from vocabulary import THINGS
 
 SIZE = np.array([1280, 720])
 
@@ -142,6 +145,34 @@ class RoomTests(unittest.TestCase):
                 self.assertFalse(ui.on_screen)
 
 
+class WordTests(unittest.TestCase):
+    def test_vocabulary_keeps_things_and_drops_the_rest(self):
+        self.assertGreater(len(THINGS), 2000)
+        for word in ("book", "speaker", "stereo", "cup", "person", "picture frame"):
+            self.assertIn(word, THINGS)
+        for word in ("sound", "assemble", "weight", "library", "morning", "sew"):
+            self.assertNotIn(word, THINGS)
+
+    def test_things_seen_up_close_stay_while_unchanged(self):
+        rng = np.random.default_rng(0)
+        frame = cv.resize(rng.integers(0, 255, (24, 32, 3), np.uint8), (640, 480))
+        far = (0, 0, 180, 300), "shelf", 0.9
+        zoomed = iter([True])
+
+        def predict(im):
+            if im.shape != frame.shape:
+                return [((40, 40, 90, 90), "cup", 0.8)] if next(zoomed, False) else []
+            return [far]
+
+        args = SimpleNamespace(focus=(200, 200, 260, 260), focus_every=9)
+        found = Objects(predict, args)
+        self.assertEqual([r[1] for r in found(frame)], ["shelf", "cup"])
+        found.last = 0
+        self.assertEqual([r[1] for r in found(frame)], ["shelf", "cup"])
+        found.last, found.key = 0, None
+        self.assertEqual([r[1] for r in found(255 - frame)], ["shelf"])
+
+
 class AutoTests(unittest.TestCase):
     def test_monitor_and_window_give_the_screen(self):
         text = "HDMI-0 connected primary 1920x1080+0+0 (normal left) 510mm x 290mm\n"
@@ -222,16 +253,16 @@ class HandTests(unittest.TestCase):
         p = np.zeros((21, 2)) + [600.0, 300.0]
         for k, y in zip((5, 9, 13, 17), (-4, 0, 4, 8)):
             p[k : k + 4] += [[40 + 14 * i, y] for i in range(4)]
-        s, ray = np.ones(21), np.array([1.0, 0.0, 0.0])
+        s = np.ones(21)
         out = (np.array([595.0, 300.0]), np.array([480.0, 300.0]), 300.0)
         arms = [(*out, np.array([370.0, 290.0]))]
-        self.assertTrue(vision.reaching(p, s, ray, arms))
-        self.assertFalse(vision.reaching(p, s, ray, []))
+        self.assertTrue(vision.reaching(p, s, arms))
+        self.assertFalse(vision.reaching(p, s, []))
         bent = [(*out, np.array([560.0, 200.0]))]
-        self.assertFalse(vision.reaching(p, s, ray, bent))
+        self.assertFalse(vision.reaching(p, s, bent))
         spread = p.copy()
         spread[17:] += [[0, 40], [-8, 60], [-10, 80], [-12, 100]]
-        self.assertFalse(vision.reaching(spread, s, ray, arms))
+        self.assertFalse(vision.reaching(spread, s, arms))
 
     def test_pointing_survives_short_misreadings(self):
         track = digits.Track(1, np.zeros((21, 2)), 0.0)

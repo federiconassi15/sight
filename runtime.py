@@ -13,14 +13,17 @@ class Job:
     def __init__(self):
         self.busy = False
         self.next = 0
+        self.began = float("-inf")
         self.result = None
         self.error = ""
 
     def start(self, interval, func, *args):
-        if self.busy or monotonic() < self.next:
+        # The interval may shorten between calls, so it is judged now.
+        stamp = monotonic()
+        if self.busy or stamp < max(self.next, self.began + interval):
             return
         self.busy = True
-        stamp = monotonic()
+        self.began = stamp
 
         def task():
             try:
@@ -31,7 +34,6 @@ class Job:
                 traceback.print_exc()
                 self.next = monotonic() + 10
             finally:
-                self.next = max(self.next, stamp + interval)
                 self.busy = False
 
         self.thread = threading.Thread(target=task, daemon=True)

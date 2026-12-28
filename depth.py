@@ -82,7 +82,7 @@ class Limb:
     """Distances along an arm. They reveal whether it reaches into the room."""
 
     def __init__(self, depth, arm, size):
-        wrist, elbow, _, shoulder = arm
+        wrist, elbow, _, shoulder = arm[:4]
         # Just before the wrist, where the sleeve is still wide enough to be measured.
         self.wrist = sample(depth, elbow + 0.88 * (wrist - elbow), size)
         self.elbow = sample(depth, elbow, size)
@@ -91,10 +91,18 @@ class Limb:
         slope = np.clip((self.wrist - self.elbow) / 0.88, -0.3, 0.3)
         self.hand = self.wrist + 0.4 * slope
 
+    def settle(self, old, share=0.5):
+        """Average the shape of the arm over consecutive maps, whose scales differ."""
+        for name in ("elbow", "hand", "shoulder"):
+            now, before = getattr(self, name), getattr(old, name)
+            if now is not None and before is not None:
+                ratio = (1 - share) * now / self.wrist + share * before / old.wrist
+                setattr(self, name, ratio * self.wrist)
+
     def direction(self, arm, size, lens=None):
         """Unit vector along the arm, and how far the arm is from being bent."""
         focal, center = geometry.intrinsics(size, lens)
-        wrist, elbow, _, shoulder = arm
+        wrist, elbow, _, shoulder = arm[:4]
 
         def place(p, z):
             return np.r_[(p - center) / focal * z, z]
@@ -111,7 +119,30 @@ class Limb:
         # The whole arm is the longer and therefore steadier lever when straight.
         share = np.clip((straight - 0.7) / 0.2, 0, 1) * 0.6
         mixed = (1 - share) * fore + share * whole
-        return mixed / np.linalg.norm(mixed), float(np.clip(straight, 0.3, 1))
+        mixed = self.foreshorten(mixed / np.linalg.norm(mixed), arm)
+        return mixed, float(np.clip(straight, 0.3, 1))
+
+    def foreshorten(self, ray, arm):
+        """Steepen the slope when the arm looks shorter than the body allows.
+
+        Depth models flatten thin limbs. Compared with shoulder to hip, an upper arm
+        measures about 0.65 and a forearm 0.5, so a shorter look means it is tilted.
+        """
+        wrist, elbow, _, shoulder, *rest = arm
+        trunk = rest[0] if rest else None
+        slope = float(np.arcsin(np.clip(ray[2], -1, 1)))
+        flat = np.linalg.norm(ray[:2])
+        # The sign is only known from the depth map.
+        if not trunk or trunk < 40 or abs(slope) < 0.1 or flat < 0.2:
+            return ray
+        upper = np.linalg.norm(elbow - shoulder) * (self.shoulder + self.elbow) / 2
+        fore = np.linalg.norm(wrist - elbow) * (self.elbow + self.wrist) / 2
+        seen = (upper + fore) / (1.12 * trunk * self.shoulder)
+        tilt = float(np.arccos(np.clip(seen, 0.3, 1)))
+        share = 0.6 * np.sin(tilt)
+        if tilt > abs(slope):
+            slope = np.sign(slope) * ((1 - share) * abs(slope) + share * tilt)
+        return np.r_[ray[:2] / flat * np.cos(slope), np.sin(slope)]
 
 
 def fuse(ray, limb, trust, span):

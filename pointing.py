@@ -80,7 +80,7 @@ def area(box):
 
 
 def eligible(o, size):
-    if o.label.lower() in IGNORE or o.name in ("unidentified", "uncertain"):
+    if o.label.lower() in IGNORE or o.name == "unidentified":
         return False
     fraction = area(o.box) / max(1, size[0] * size[1])
     return (

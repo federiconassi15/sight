@@ -290,8 +290,19 @@ def rescan(frame, focus, predict, base):
     return found
 
 
+def looks_same(before, after, box):
+    """Whether the picture inside a box has stayed as it was."""
+    x, y, r, b = (int(v) for v in box)
+    old, new = before[y:b, x:r], after[y:b, x:r]
+    if old.shape != new.shape or min(old.shape[:2]) < 4:
+        return False
+    old, new = (cv.resize(v, (16, 16), interpolation=cv.INTER_AREA) for v in (old, new))
+    return float(np.mean(cv.absdiff(old, new))) < 9
+
+
 class Objects:
     def __init__(self, predict, args):
+        self.close = (0, None, [])
         self.args = args
         self.key = None
         self.last = 0
@@ -342,10 +353,21 @@ class Objects:
         out = []
         detected = self.predict(frame)
         if zoom:
+            wide = detected
             detected = rescan(
-                frame, focus, getattr(self.predict, "primary", self.predict), detected
+                frame, focus, getattr(self.predict, "primary", self.predict), wide
             )
+            fresh = [row for row in detected if row not in wide]
+            self.close = (monotonic(), frame, fresh)
             self.zoom = monotonic() + getattr(self.args, "focus_every", 0.62)
+        elif monotonic() - self.close[0] < 1.6:
+            # Things only seen up close stay while the picture there is unchanged.
+            detected = list(detected) + [
+                row
+                for row in self.close[2]
+                if all(overlap(row[0], other[0]) < 0.45 for other in detected)
+                and looks_same(self.close[1], frame, row[0])
+            ]
         for box, label, score in clean(detected):
             old = max(
                 (b for b in self.previous if b[1] == label),

@@ -7,6 +7,7 @@ import cv2 as cv
 import numpy as np
 
 from tracking import SURE, overlap
+from vocabulary import PLAIN
 
 
 def segment(frame, box):
@@ -65,8 +66,8 @@ class Item:
         if self.score < 0.40 or (
             self.label.lower() in {"boxing glove", "firecracker"} and self.score < 0.78
         ):
-            return "uncertain"
-        return self.label
+            return PLAIN.get(self.label, self.label) + "?"
+        return PLAIN.get(self.label, self.label)
 
     def on_surface(self, pt):
         if self.mask is None:

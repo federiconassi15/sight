@@ -353,7 +353,6 @@ class Hands:
             )
             visible = (s > 0.28) & ~hidden
             straight = None
-            ray = None
             p = track.smooth(p, visible, now)
             result.hidden.append(hidden)
             result.behind.append(np.zeros(21, bool))
@@ -433,8 +432,10 @@ class Hands:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
             lone = single_digit(p, s, result.world.get(len(result)))
             sign = name_sign(bits, lone)
+            stretched = reaching(p, s, arms)
+            if straight is None and stretched:
+                straight = np.zeros(4)
             if straight is not None and sign != "Middle finger":
-                stretched = reaching(p, s, ray, arms)
                 if stretched:
                     # Fingers held together behind the index finger still point.
                     straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
@@ -455,14 +456,14 @@ class Hands:
         return result
 
 
-def reaching(p, s, ray, arms):
+def reaching(p, s, arms):
     """Whether an outstretched arm points with a hand that is seen from its edge."""
     from palms import attach, palm_span
 
     span = palm_span(p)
     finger = p[8] - p[5]
     long = np.linalg.norm(finger)
-    if ray is None or min(s[0], s[5], s[8]) < 0.3 or long < 0.45 * span:
+    if min(s[0], s[5], s[8]) < 0.3 or long < 0.45 * span:
         return False
     # Knuckles in one line and tips together. An open hand toward the camera is not.
     if np.linalg.norm(p[5] - p[17]) > 0.5 * span:
@@ -472,31 +473,31 @@ def reaching(p, s, ray, arms):
     arm = attach(p, arms)
     if arm is None or arm[3] is None:
         return False
-    wrist, elbow, _, shoulder = arm
+    wrist, elbow, _, shoulder = arm[:4]
     upper, fore = elbow - shoulder, wrist - elbow
     size = np.linalg.norm(fore)
     if size < 1 or fore[1] > 0.75 * size:
         return False  # Hanging down.
     straight = upper @ fore / max(1.0, np.linalg.norm(upper) * size)
-    return bool(straight > 0.3 and finger @ fore > 0.75 * long * size)
+    # A raised forearm may point with a bent elbow.
+    limit = 0.3 if fore[1] > 0.3 * size else -0.2
+    return bool(straight > limit and finger @ fore > 0.75 * long * size)
 
 
 def forearms(poses):
-    """Wrist, elbow, body size and shoulder of every arm that was clearly seen."""
+    """Wrist, elbow, body size, shoulder and torso length of every visible arm."""
     found = []
     for p, s in poses:
         torso = p[5:13][s[5:13] > 0.35]
         size = float(np.linalg.norm(np.ptp(torso, axis=0))) * 0.5 if len(torso) else 0
+        trunk = [np.linalg.norm(p[5 + i] - p[11 + i]) for i in (0, 1)]
+        clear = min(s[5], s[6], s[11], s[12]) > 0.5
+        trunk = float(np.mean(trunk)) if clear else None
         for i in (0, 1):
             if min(s[7 + i], s[9 + i]) > 0.4:
-                found.append(
-                    (
-                        p[9 + i].astype(float),
-                        p[7 + i].astype(float),
-                        size,
-                        p[5 + i].astype(float) if s[5 + i] > 0.4 else None,
-                    )
-                )
+                shoulder = p[5 + i].astype(float) if s[5 + i] > 0.4 else None
+                wrist, elbow = p[9 + i].astype(float), p[7 + i].astype(float)
+                found.append((wrist, elbow, size, shoulder, trunk))
     return found[:4]
 
 
@@ -542,10 +543,14 @@ def load(kind, args):
         import torch
         from ultralytics import YOLOE
 
+        from vocabulary import mute
+
         torch.set_num_threads(2)
         device = "cuda:0" if torch.cuda.is_available() and not args.cpu else "cpu"
         weights = args.weights or "yoloe-26s-seg-pf.pt"
         model = YOLOE(weights)
+        if weights == "yoloe-26s-seg-pf.pt":
+            mute(model.model)
         print("Objects on", device, flush=True)
 
         def detect(frame):

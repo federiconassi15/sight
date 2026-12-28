@@ -91,6 +91,8 @@ def export(key, path):
         import torch
         from ultralytics import YOLOE
 
+        from vocabulary import mute
+
         torch.set_num_threads(2)
         model = YOLOE("yoloe-26s-seg-pf.pt")
         size = SHAPES[key][0]
@@ -103,7 +105,9 @@ def export(key, path):
 
             f = Path(tmp) / "sight.pt"
             shutil.copyfile("yoloe-26s-seg-pf.pt", f)
-            filename = YOLOE(str(f)).export(
+            quiet = YOLOE(str(f))
+            mute(quiet.model)
+            filename = quiet.export(
                 format="onnx",
                 imgsz=size,
                 opset=17,
