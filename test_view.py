@@ -126,6 +126,17 @@ class PostureTests(unittest.TestCase):
         self.assertIsNone(focus)
         self.assertGreater(pos[0], 920)
 
+    def test_shoulder_can_vanish_after_the_map_was_made(self):
+        ui = Console(SimpleNamespace())
+        ui.depth.available = True
+        arm = list(self.arm())
+        arm[3] = None
+        ui.map = np.full((216, 384), 3.0), {None: 2.4}, []
+        p = np.linspace(arm[0], [920, 345], 21)
+        metric = np.array([0.5, 0.0, 2.4]), np.array([0.6, 0.15, 0.78])
+        _, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)
+        self.assertGreater(pos[0], 920)
+
     def test_fit_prefers_what_the_poses_hit(self):
         items = [
             Item(1, (600, 320, 680, 400), "cup", 0.9, 1),

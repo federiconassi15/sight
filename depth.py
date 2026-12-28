@@ -221,7 +221,8 @@ def sightline(ray, limb, arm, tip, size, lens=None):
     and the arm themselves aim above it, so following them lands too high.
     """
     eye = arm[6] if len(arm) > 6 else None
-    if eye is None or limb.head is None or limb.shoulder is None:
+    # The arm seen now may lack a shoulder that the distance map still had.
+    if eye is None or arm[3] is None or limb.head is None or limb.shoulder is None:
         return ray
     focal, center = geometry.intrinsics(size, lens)
     # The head sits above the shoulders, whatever the map says about hair or a wall.
