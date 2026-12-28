@@ -148,29 +148,24 @@ class View:
         self.box = None
         self.box_fade = Fade()
         self.box_name = ""
-        self.last_hands = (0.0, None)
-        self.last_body = (0.0, [])
         self.bodies, self.limbs = [], []
 
     # Picture ---------------------------------------------------------------
 
     def people(self, im, data, flags, now):
-        """Skeletons, kept for a moment when one result is late."""
-        if data.get("body"):
-            self.last_body = now, data["body"]
-        if len(data.get("hands") or []):
-            self.last_hands = now, data["hands"]
+        """Skeletons, kept for a moment when one of them is missing."""
         size = im.shape[1]
-        self.bodies = follow(self.bodies, self.last_body[1], 9, size, now, 5.0, 16.0)
-        self.limbs = follow(self.limbs, self.last_hands[1], 0, size, now, 7.0, 30.0)
-        for when, found, links, color, on in (
-            (self.last_body[0], self.bodies, BONES, CYAN, flags[1]),
-            (self.last_hands[0], self.limbs, FINGERS, WHITE, flags[0]),
+        body, hands = data.get("body"), data.get("hands")
+        self.bodies = follow(self.bodies, body, 9, size, now, 5.0, 16.0)
+        self.limbs = follow(self.limbs, hands, 0, size, now, 7.0, 30.0)
+        for found, links, color, on in (
+            (self.bodies, BONES, CYAN, flags[1]),
+            (self.limbs, FINGERS, WHITE, flags[0]),
         ):
-            strength = float(np.clip(1.6 - (now - when) / 0.3, 0, 1))
-            if not on or strength <= 0:
-                continue
-            for glide, s in found:
+            for glide, s, when in found:
+                strength = float(np.clip(1.6 - (now - when) / 0.3, 0, 1))
+                if not on or strength <= 0:
+                    continue
                 points = glide.value[:23] if links is BONES else glide.value
                 skeleton(im, points, s[: len(points)], links, color, strength)
 
@@ -230,13 +225,19 @@ class View:
             for i, name in ((9, "Left"), (10, "Right"))
             if s[i] > 0.32
         ]
-        for i, (p, _, bits) in enumerate(hands or []):
+        names = []
+        for i, (p, *_) in enumerate(hands or []):
             uid = ids[i] if i < len(ids) else None
             span = max(45.0, float(np.linalg.norm(p[9] - p[0])) * 1.5)
             near = min(wrists, key=lambda v: np.linalg.norm(v[0] - p[0]), default=None)
             if near is not None and np.linalg.norm(near[0] - p[0]) < span:
                 self.sides[uid] = near[1]
             side = self.sides.get(uid)
+            names.append((side is None, p[0][0], i, side))
+        # Without a body the hand further left is taken for the right one. The order
+        # of the readings changes and must not decide.
+        for *_, i, side in sorted(names, key=lambda v: v[:3]):
+            bits = hands[i][2]
             if side is None or side in fresh:
                 side = next((n for n in ("Right", "Left") if n not in fresh), None)
             if side is None:
@@ -396,7 +397,8 @@ class View:
 
 def follow(known, found, anchor, size, now, slow, fast):
     """Carry the shown skeletons over to the newest ones and move them closer."""
-    known, result = list(known), []
+    known, result = [k for k in known if now - k[2] < 0.48], []
+    missing = len(known) - len(found or [])
     for p, s, *_ in found or []:
         near = min(
             range(len(known)),
@@ -405,13 +407,15 @@ def follow(known, found, anchor, size, now, slow, fast):
         )
         glide = None
         if near is not None:
-            candidate, _ = known[near]
+            candidate = known[near][0]
             if np.linalg.norm(candidate.value[anchor] - p[anchor]) < 0.2 * size:
                 glide = known.pop(near)[0]
         glide = glide or Glide(size, slow, fast)
         glide.update(np.nan_to_num(p), now)
-        result.append((glide, s))
-    return result
+        result.append((glide, s, now))
+    # What is missing stays for a moment, unless something else took its place.
+    known.sort(key=lambda k: -k[2])
+    return result + known[: max(0, missing)]
 
 
 def corners(im, a, b, c, d, color):

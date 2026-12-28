@@ -14,6 +14,7 @@ from console import Console
 from display import Glide, Steady, side_width
 from scene import Item
 from test_sight import pose
+from vision import HandFrames
 
 SIZE = np.array([1280, 720])
 
@@ -163,6 +164,43 @@ class ViewTests(unittest.TestCase):
             ui.message = "No target"
             self.assertEqual(self.lines(ui, now=now), ["No target"])
             self.assertEqual(self.lines(ui, now=now + 5), [])
+
+    def test_hands_without_a_body_do_not_change_sides(self):
+        view = Console(SimpleNamespace()).view
+        a, b = pose(5), pose(1)
+        for p, _ in (a, b):
+            p += 200
+        b[0][:, 0] += 300
+        one = [(True,) * 5, (False, True, False, False, False)]
+        for k in range(40):
+            hands = HandFrames()
+            hands[:] = (*a, one[0]), (*b, one[1])
+            hands.ids, hands.signs = [1, 2], ["Open", ""]
+            if k % 2:
+                hands[:] = hands[::-1]
+                hands.ids, hands.signs = [2, 1], ["", "Open"]
+            told = view.fingers(hands, None, k * 0.04)
+            # The right hand of someone who faces the camera is on the left.
+            self.assertEqual((told["Right"][0], told["Left"][0]), (5, 1))
+
+    def test_second_hand_does_not_blink(self):
+        """One missed reading must not switch off the skeleton of one of two hands."""
+        ui = Console(SimpleNamespace())
+        a, b = pose(5), pose(2)
+        a[0][:] += 150
+        b[0][:] += [450, 150]
+        lit = []
+        for k in range(12):
+            im = np.zeros((480, 640, 3), np.uint8)
+            hands = [(*a, None), (*b, None)][: 1 if k in (6, 7) else 2]
+            ui.view.people(im, {"hands": hands}, [True] * 6, 1 + k * 0.04)
+            lit.append(im[:, 330:].any())
+        self.assertTrue(all(lit))
+        for k in range(12, 40):
+            im = np.zeros((480, 640, 3), np.uint8)
+            ui.view.people(im, {"hands": [(*a, None)]}, [True] * 6, 1 + k * 0.04)
+        self.assertFalse(im[:, 330:].any())
+        self.assertTrue(im[:, :330].any())
 
     def test_layout_never_shifts(self):
         ui = Console(SimpleNamespace())
