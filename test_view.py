@@ -36,6 +36,15 @@ class ViewTests(unittest.TestCase):
             last = shown.update(None, 2 + 0.04 * k)
         self.assertIsNone(last)
 
+    def test_restless_values_do_not_keep_an_old_one(self):
+        shown = Steady(delay=0.25, hold=0.7, value="old")
+        shown.update("old", 0)
+        seen = [shown.update("ab"[k % 2], 0.04 * k) for k in range(1, 75)]
+        self.assertNotIn("old", seen[45:])
+        self.assertLess(np.count_nonzero(np.array(seen[1:]) != seen[:-1]), 4)
+        gone = [shown.update((None, "x")[k % 2], 3 + 0.04 * k) for k in range(75)]
+        self.assertNotIn(seen[-1], gone[45:])
+
     def test_glide_calms_trembling_and_follows_moves(self):
         rng = np.random.default_rng(1)
         glide = Glide(1000)

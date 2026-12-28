@@ -82,7 +82,10 @@ class Steady:
         if value != self.next:
             self.next, self.since = value, now
         wait = self.hold if empty else self.delay
-        if now - self.since >= wait or self.value is None and value is not None:
+        # Readings that never rest must not keep a value that is long gone.
+        gone = now - self.seen >= self.hold + self.delay
+        first = self.value is None and value is not None
+        if gone or first or now - self.since >= wait:
             self.value, self.seen = value, now
         return self.value
 
