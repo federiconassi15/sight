@@ -281,6 +281,42 @@ def nearness(objects, spots, size):
     return shares / np.maximum(4.0, shares.sum(0))
 
 
+def fit(objects, away, tips, rays, weights, size, lens=None):
+    """Probability of each object, and how well each pose explains the scene.
+
+    Someone who means an object aims near its middle. Every distance in the map is
+    uncertain, so each pose gets its own guess of how far away the objects are.
+    """
+    if not objects:
+        return np.zeros(0), np.ones(len(rays))
+    focal, middle = geometry.intrinsics(size, lens)
+    boxes = np.array([o.box for o in objects], float)
+    z = np.asarray(away, float)[:, None] * np.exp(MAPS * _far[: len(rays)])
+    spot = (boxes[:, :2] + boxes[:, 2:]) / 2
+    sight = np.c_[(spot - middle) / focal, np.ones(len(objects))]
+    gap = z[..., None] * sight[:, None] - np.broadcast_to(tips, rays.shape)
+    far = np.linalg.norm(gap, axis=2)
+    # Compare points equally far along the ray, side by side and one above the other.
+    miss = rays * far[..., None] - gap
+    half = (boxes[:, 2:] - boxes[:, :2]) / 2 / focal
+    half = np.c_[half, half.min(1)][:, None] * z[..., None]
+    spread = (np.radians(AIMED) * far[..., None]) ** 2 + NEAR**2 + (WITHIN * half) ** 2
+    # Seen from the fingertip a near object covers a wide angle.
+    cover = np.sqrt(spread[..., 0] * spread[..., 1]) / np.maximum(far, 0.05) ** 2
+    likely = np.exp(-0.5 * (miss**2 / spread).sum(2)) / cover
+    shares = likely @ weights
+    nothing = 1 / np.radians(NOTHING) ** 2
+    return shares / (shares.sum() + nothing), likely.sum(0) + nothing
+
+
+_far = np.random.default_rng(7).normal(size=1000).clip(-2.5, 2.5)
+MAPS = 0.05  # Relative error between the distances of two things in one map.
+AIMED = 5.0  # Degrees by which a pose may miss the middle of its target.
+NEAR = 0.03  # Meters by which finger and boxes are off, which matters up close.
+WITHIN = 0.4  # Part of the target's own size that people spread their aim over.
+NOTHING = 30.0  # Degrees. Larger makes naming an object more likely.
+
+
 def center(spots, weights):
     """Weighted median of landing pixels."""
     result = np.empty(2)
@@ -307,7 +343,7 @@ class Sight3D:
         self.hits = 0.0
         self.spot = None
 
-    def update(self, stamp, objects, spots, size, weights=None):
+    def update(self, stamp, objects, spots, size, weights=None, fits=None):
         """Return the chosen object and landing pixel, or None for either."""
         keep = 0.0
         if self.stamp is not None and 0 <= stamp - self.stamp < 0.4:
@@ -328,24 +364,34 @@ class Sight3D:
             o for o in objects if pointing.area(o.box) < LARGE * size[0] * size[1]
         ]
         shares = nearness(objects, good, size) @ weights
+        if fits is not None:
+            # Two views of the same poses: what they aim at and where they land.
+            chances = np.array([fits[o.id] for o in objects])
+            shares = MIX * chances + (1 - MIX) * shares
         fresh = {o.id: v for o, v in zip(objects, shares)}
         self.votes = {
             k: keep * self.votes.get(k, 0) + (1 - keep) * v for k, v in fresh.items()
         }
-        if self.hits < HITS or not len(good):
+        best = max(objects, key=lambda o: self.votes[o.id], default=None)
+        lands = self.hits >= HITS and len(good) > 0
+        if fits is not None:
+            sure = best is not None and self.votes[best.id] >= SURE
+        else:
+            sure = lands and best and self.votes[best.id] >= CHOOSE * self.hits
+        if not lands:
+            # The best object may still be known while the exact spot is not.
             self.spot = None
-            return None, None
+            return (best, None) if sure else (None, None)
         middle = center(good, weights)
         near = self.spot is not None and np.linalg.norm(middle - self.spot) < 200
         self.spot = self.spot + (1 - keep) * (middle - self.spot) if near else middle
-        best = max(objects, key=lambda o: self.votes[o.id], default=None)
-        if best is None or self.votes[best.id] < CHOOSE * self.hits:
-            return None, self.spot
-        return best, self.spot
+        return (best if sure else None), self.spot
 
 
 HITS = 0.4  # Share of plausible directions that must reach a surface.
 AWAY = 0.35  # Likelihood of a direction that reaches nothing in view.
+MIX = 0.5  # Trust in the aim compared with the landing spot.
+SURE = 0.27  # Probability from which an object is named.
 CHOOSE = 0.2  # Evidence needed to name an object rather than show only the spot.
 
 

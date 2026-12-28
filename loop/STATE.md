@@ -21,6 +21,11 @@ When ideas run out, stop and report the real score.
 | finger mixed with eye line | 0.30 / 0.27 / 16.3 deg | - |
 | arm poses (`posture.py`) | 0.57 / 0.19 / 11.5 deg | 0.03 |
 | poses that reach something are likelier | 0.65 / 0.22 / 11.5 deg | 0.05 |
+| objects scored by fit and landing spot | 0.75 / 0.16 / 10.4 deg, unseen seed 102 | 0.09 |
+| same, way of aiming learned over 10 gestures | eye .88 / .08, finger .68 / .19, seed 103 | - |
+
+Seeds below 100 were used for tuning. Real frames of one room, used for tuning too: near
+target 49 of 53, second target 20 of 26, a far target from an arm at a slant 0 of 23.
 
 Objects, 40 indoor COCO photos, found / named: large .97/.93, medium .86/.71, small .60/.47.
 Hands: finger right .91, all four .88; far 35 px hands found .82.
@@ -40,9 +45,11 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
   neighboring objects matters as much as the aim.
 - One camera cannot always tell an arm toward the camera from one away from it.
 
+- With a perfect ray and a perfect distance map the simulator names 0.96 right, with a
+  realistic map 0.66. Distances are the largest loss.
+
 ## Next
 
-1. Why the choice of object fails with a perfect ray.
-2. Books and speakers named wrongly on shelves; a second opinion for uncertain names.
-3. Hands that are small, end-on or gloved.
-4. Speed tuning on the device, update at start with a way back.
+1. Better distances: combine maps over time, body size and floor as a second scale.
+2. Fewer names while pointing out of the picture (0.09 now, the mark is never).
+3. In work on separate branches: names of objects, finger reading, update at start and speed.
