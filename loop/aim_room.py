@@ -322,7 +322,7 @@ def main():
 
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    with Pool(3) as pool:
+    with Pool(2) as pool:
         if sys.argv[3:] in ([], ["learned"]):
             learned(max(4, count // 15), seed, pool)
         if sys.argv[3:] == ["learned"]:

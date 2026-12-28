@@ -18,6 +18,7 @@ UPPER, FORE, HAND, TRUNK = 0.29, 0.26, 0.18, 0.5
 BY_EYE = 0.75  # How often people put the fingertip on the line from eye to target.
 OWN = 2.5  # Degrees by which people themselves miss.
 DEPTHS = 0.09  # Relative error of measured distances along the arm.
+LEVER = 0.5  # Share of the whole arm in the aim of people who do not aim by eye.
 FINGER = 12.0  # Degrees of error of the measured finger direction.
 
 _rng = np.random.default_rng(4)
@@ -75,7 +76,12 @@ def poses(arm, limb, tip, ray, size, lens=None, share=None):
     # Arms are mostly stretched while pointing.
     whole = np.linalg.norm(c - a, axis=1) / ((UPPER + FORE) * scale)
     score += tail((1 - np.minimum(whole, 1)) / 0.15)
-    aim = finger.copy()
+    # A stretched arm is a longer and steadier pointer than the finger alone.
+    lever = d - a
+    lever /= np.linalg.norm(lever, axis=1, keepdims=True)
+    straight = np.clip((np.minimum(whole, 1) - 0.8) / 0.15, 0, 1)[:, None] * LEVER
+    aim = (1 - straight) * finger + straight * lever
+    aim /= np.linalg.norm(aim, axis=1, keepdims=True)
     if eye is not None:
         e = (z + scale * (0.1 * n[5] - 0.03))[:, None] * sight(eye)
         if limb.head is not None:

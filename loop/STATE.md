@@ -23,6 +23,7 @@ When ideas run out, stop and report the real score.
 | poses that reach something are likelier | 0.65 / 0.22 / 11.5 deg | 0.05 |
 | objects scored by fit and landing spot | 0.75 / 0.16 / 10.4 deg, unseen seed 102 | 0.09 |
 | same, way of aiming learned over 10 gestures | eye .88 / .08, finger .68 / .19, seed 103 | - |
+| whole arm helps the finger aim (`LEVER`) | eye .85 / .11, finger .72 / .16, seed 106 | about 0.09 |
 
 Averaging the maps of the still camera (`depth.Room`), real frames: near target 53 of 53
 after voting (52 before), hand distance spread 0.135 to 0.068 m.
@@ -50,6 +51,15 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
 - With a perfect ray and a perfect distance map the simulator names 0.96 right, with a
   realistic map 0.66. Distances are the largest loss.
+
+- The best possible score in the simulator, with everything measured perfectly and only the
+  person's own aim off, is 0.97. The mark can be reached there in principle.
+- Tried without gain: tuning all constants of `depth.py` and `posture.py` together (they sit
+  near their best), averaging joints or votes longer while the hand is still.
+- Largest losses left by replacing one estimate with the truth: joints of the arm, then
+  distances. True bone lengths and a true finger direction bring little.
+- The simulated finger pointers line up shoulder, tip and target exactly, which favors
+  `LEVER`. It is kept at half for that reason.
 
 ## Next
 

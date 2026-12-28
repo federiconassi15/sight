@@ -139,7 +139,7 @@ No cherry-picking. These are the current numbers and the marks they still have t
 | | Now | Goal |
 |:---|:---:|:---:|
 | Right object while pointing, simulated rooms | 75 % | 95 % |
-| The same after it learned that you aim by eye, simulated | 88 % | 95 % |
+| The same after it learned that you aim by eye, simulated | 85 % | 95 % |
 | Names something although you point out of the picture, simulated | 9 % | 0 % |
 | Large objects found / named, photos | 97 / 93 % | 95 % |
 | Small objects found / named, photos | 60 / 47 % | 95 % |
