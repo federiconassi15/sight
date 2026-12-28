@@ -27,8 +27,8 @@ HELP = [
     "6 Face ID   E enroll one face, X twice erases all",
     "7 Product   Click an item or hold it steady",
     "8 Depth     Z desk corners, R set distance reference",
-    "9 Tools     T cycles gestures / body / inventory",
-    "A draw   K keyboard   M mouse   G save hand pose",
+    "9 Tools     T cycles confidence / body / inventory",
+    "0 check pointing error   W save open hand",
     "Right click locks a target   C clears   I inspect",
     "O text   D detail   F full   Tab more   Q quit",
 ]

@@ -51,11 +51,19 @@ def tag(im, x, y, msg, color=INK, fg=WHITE, scale=0.51):
     cv.putText(im, msg, (x + 6, y + h + 5), font, scale, fg, 1, cv.LINE_AA)
 
 
-def skeleton(im, p, s, links, color):
+def skeleton(im, p, s, links, color, hidden=None):
     points = p.astype(int)
     for i, j in links:
         if min(s[i], s[j]) > 0.32:
-            cv.line(im, tuple(points[i]), tuple(points[j]), color, 2, cv.LINE_AA)
+            inferred = hidden is not None and (hidden[i] or hidden[j])
+            cv.line(
+                im,
+                tuple(points[i]),
+                tuple(points[j]),
+                CYAN if inferred else color,
+                1 if inferred else 2,
+                cv.LINE_AA,
+            )
     for pt, score in zip(points, s):
         if score > 0.32:
             cv.circle(im, tuple(pt), 4, INK, -1, cv.LINE_AA)
@@ -81,8 +89,9 @@ def render(frame, data, status, fps, note=""):
             if s[i] > 0.32:
                 wrists.append((p[i], name))
     hands = data.get("hands", [])
-    for p, s, bits in hands:
-        skeleton(im, p, s, HAND, GOLD)
+    for i, (p, s, bits) in enumerate(hands):
+        hidden = hands.hidden[i] if i < len(getattr(hands, "hidden", [])) else None
+        skeleton(im, p, s, HAND, GOLD, hidden)
         side = "Hand"
         if wrists:
             nearest = min(wrists, key=lambda item: distance(p[0], item[0]))
@@ -90,6 +99,8 @@ def render(frame, data, status, fps, note=""):
                 side = nearest[1]
                 wrists = [w for w in wrists if w is not nearest]
         label = "?" if bits is None else f"{sum(bits)} {gesture(bits)}"
+        if hidden is not None and hidden.any() and bits is not None:
+            label = "~" + label
         tag(im, *p[0], f"{side}  {label}".strip(), GOLD, INK, 0.65)
     count = total(hands)
     if "hands" in data:

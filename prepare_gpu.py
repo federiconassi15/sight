@@ -127,7 +127,7 @@ def export(key, path):
 
 def verify(key):
     engine = Engine(key)
-    out = engine.run(np.zeros(input_shape(key), np.float32))
+    out = engine.run(np.zeros(input_shape(key), engine.host[engine.input].dtype))
     if not all(np.isfinite(v).all() for v in out):
         raise RuntimeError("Nonfinite output from " + key)
     print("GPU inference passed:", key, flush=True)
@@ -157,6 +157,34 @@ def prepare():
             subprocess.run(cmd + ["verify", key], check=True)
 
 
+def pixel_input(model):
+    """Fold byte-to-float scaling and BGR conversion into the hand graph."""
+    import onnx
+    from onnx import TensorProto as T
+    from onnx import helper as h
+
+    graph = model.graph
+    original = graph.input[0].name
+    graph.input[0].CopyFrom(
+        h.make_tensor_value_info("sight_bgr", T.UINT8, [1, 224, 224, 3])
+    )
+    graph.initializer.extend(
+        [
+            h.make_tensor("sight_channels", T.INT32, [3], [2, 1, 0]),
+            h.make_tensor("sight_divisor", T.FLOAT, [1], [255.0]),
+        ]
+    )
+    prefix = [
+        h.make_node("Cast", ["sight_bgr"], ["sight_float"], to=T.FLOAT),
+        h.make_node("Gather", ["sight_float", "sight_channels"], ["sight_rgb"], axis=3),
+        h.make_node("Div", ["sight_rgb", "sight_divisor"], [original]),
+    ]
+    for node in reversed(prefix):
+        graph.node.insert(0, node)
+    onnx.checker.check_model(model)
+    return model
+
+
 def optional_hand():
     import hashlib
 
@@ -168,8 +196,25 @@ def optional_hand():
         or hashlib.sha256(path.read_bytes()).hexdigest() != MODELS[HAND][1]
     ):
         return
-    key = "hand3d"
     cmd = [sys.executable, __file__]
+    key = "hand3d-pixels"
+    try:
+        if (
+            not engine_path(key).exists()
+            or subprocess.run(cmd + ["verify", key], check=False).returncode
+        ):
+            import onnx
+
+            with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+                graph = Path(folder) / "pixels.onnx"
+                onnx.save(pixel_input(onnx.load(path)), graph)
+                subprocess.run(cmd + ["build", key, str(graph)], check=True)
+                subprocess.run(cmd + ["verify", key], check=True)
+        return
+    except (subprocess.CalledProcessError, ValueError, RuntimeError, OSError) as exc:
+        engine_path(key).unlink(missing_ok=True)
+        print("Keeping standard hand inputs", exc)
+    key = "hand3d"
     if (
         engine_path(key).exists()
         and subprocess.run(cmd + ["verify", key], check=False).returncode == 0
@@ -187,6 +232,7 @@ def optional_plans():
 
     for key, file in [
         ("coco", "yolo26n-seg.onnx"),
+        ("clip", "clip-image.onnx"),
         ("descriptor", "mobile.onnx"),
         ("sface", FACE),
         ("depth16", "depth16.onnx"),

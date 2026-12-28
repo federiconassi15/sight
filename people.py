@@ -6,7 +6,7 @@ from collections import deque
 import cv2 as cv
 import numpy as np
 
-from overlay import BODY, CYAN, tag
+from overlay import CYAN, tag
 from pointing import HOME
 from vision import angle, distance
 
@@ -207,34 +207,6 @@ class Bodies:
                 *center,
                 f"#{ident} {' '.join(motion)} {speed:.0f}px/s elbow/shoulder {' '.join(joints)}",
             )
-            # Small articulated view, inferred depth from projected limb shortening.
-            q = np.zeros((17, 3))
-            q[:, :2] = (p[:17] - center) / scale
-            for a, b in [
-                (5, 7),
-                (7, 9),
-                (6, 8),
-                (8, 10),
-                (11, 13),
-                (13, 15),
-                (12, 14),
-                (14, 16),
-            ]:
-                q[b, 2] = q[a, 2] - np.sqrt(
-                    max(
-                        0,
-                        (0.82 if b < 11 else 1.15) ** 2
-                        - distance(q[a, :2], q[b, :2]) ** 2,
-                    )
-                )
-            rot = now * 0.65
-            pts = np.int32(
-                q @ np.array([[np.cos(rot), 0], [0, 1], [np.sin(rot), 0]]) * 31
-                + [im.shape[1] - 90, 160]
-            )
-            for i, j in BODY:
-                if j < 17 and min(s[i], s[j]) > 0.32:
-                    cv.line(im, tuple(pts[i]), tuple(pts[j]), CYAN, 2)
         for k in old:
             self.history.pop(k, None)
         return faces

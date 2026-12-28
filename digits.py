@@ -30,7 +30,11 @@ def geometry(q):
 
 
 def calibrate(q):
-    features, lengths = geometry(q)
+    samples = np.asarray(q).reshape(-1, 21, 3)
+    measurements = [geometry(v) for v in samples]
+    features, lengths = (np.median(x, axis=0) for x in zip(*measurements))
+    if not np.isfinite(samples).all() or lengths.min() < 0.035 or lengths.max() > 0.89:
+        return "Show the entire hand clearly"
     if (
         min(features[1:, 2]) < 0.8
         or min(features[1:, 3]) < 1.24
@@ -57,6 +61,57 @@ def scores(q, profile=None):
     return probability, reliable
 
 
+PALM = np.array([0, 5, 9, 13, 17])
+
+
+def transport(old, new, visible):
+    # Similarity fit in the palm plane. Reject flips, extreme zoom and poor fits.
+    ids = PALM[visible[PALM]]
+    if len(ids) < 3 or 0 not in ids:
+        return None
+    a, b = old[ids] - old[0], new[ids] - new[0]
+    denom = float((a * a).sum())
+    if denom < 64:
+        return None
+    x = float((a * b).sum()) / denom
+    y = float((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum()) / denom
+    if not 0.64 < x * x + y * y < 1.56:
+        return None
+    guess = (old - old[0]) @ np.array([[x, y], [-y, x]]) + new[0]
+    if (
+        np.max(np.linalg.norm(guess[ids] - new[ids], axis=1))
+        > 0.21 * np.linalg.norm(b, axis=1).max()
+    ):
+        return None
+    return guess
+
+
+def reconcile(p, s, refined, quality):
+    """Use a fresh independent crop prediction only when palm anchors agree."""
+    palm = max(9, np.linalg.norm(p[9] - p[0]))
+    err = np.linalg.norm(refined - p, axis=1) / palm
+    anchors = PALM[s[PALM] > 0.32]
+    if (
+        quality < 0.85
+        or len(anchors) < 3
+        or not np.isfinite(err).all()
+        or np.median(err[anchors]) > 0.17
+    ):
+        return p, s
+    weight = (err < 0.32) * np.clip(0.68 - s, 0, 0.52)
+    # Downweight missing joints even for a confident whole-hand prediction.
+    recover = (s <= 0.28) & (np.arange(21) % 4 != 1) & (np.arange(21) > 0)
+    for k in range(2, 21):
+        if recover[k] and (
+            s[k - 1] <= 0.28
+            and not recover[k - 1]
+            or np.linalg.norm(refined[k] - refined[k - 1]) > 0.83 * palm
+        ):
+            recover[k] = False
+    weight[recover] = 1
+    return p + weight[:, None] * (refined - p), np.where(recover, 0.34, s)
+
+
 @dataclass
 class Track:
     uid: int
@@ -67,25 +122,63 @@ class Track:
     trail: deque = field(default_factory=lambda: deque(maxlen=32))
     last_valid: object = None
 
-    def update(self, p, s, now):
+    pinches: deque = field(default_factory=lambda: deque(maxlen=6))
+
+    def update(self, p, s, now, measured=None):
         dt = now - self.stamp
         delta = p[0] - self.p[0]
         if 0.003 < dt < 0.2:
             self.v = 0.55 * self.v + 0.45 * delta / dt
         if self.last_valid is None:
             self.last_valid = np.full(21, -100.0)
-        seen = s > 0.28
+        if dt > 0.16:
+            self.history.clear()
+            self.trail.clear()
+            self.pinches.clear()
+        seen = (s if measured is None else measured) > 0.28
+        guessed = (~seen) & (s > 0.28)
+        hidden = (s <= 0.28) & (now - self.last_valid < 0.105)
+        if hidden.any():
+            estimate = transport(
+                self.p, p, seen & (self.last_valid >= self.stamp - 0.105)
+            )
+            if estimate is None:
+                hidden[:] = False
+            else:
+                p, s = p.copy(), s.copy()
+                for k in np.flatnonzero(hidden):
+                    # Attach a missing distal chain to its moving visible parent.
+                    offset = (
+                        p[k - 1] - estimate[k - 1]
+                        if k % 4 != 1 and k > 0 and s[k - 1] > 0.28
+                        else 0
+                    )
+                    p[k] = estimate[k] + offset
+                    s[k] = 0.33
         self.last_valid[seen] = now
-        hidden = (~seen) & (now - self.last_valid < 0.105)
-        if hidden.any() and seen[0]:
-            p, s = p.copy(), s.copy()
-            p[hidden] = self.p[hidden] + delta
-            s[hidden] = 0.33
+        hidden |= guessed
+        if seen[4] and seen[8]:
+            span = np.linalg.norm(p[4] - p[8]) / max(10, np.linalg.norm(p[9] - p[0]))
+            if (
+                not self.pinches
+                or span < 0.22
+                and not self.pinches[-1][1]
+                or span > 0.40
+                and self.pinches[-1][1]
+            ):
+                self.pinches.append((now, span < 0.22))
         self.stamp, self.p = now, p.copy()
         self.trail.append((now, p[8].copy()))
         return p, s, hidden
 
     def motion(self, scale):
+        if (
+            len(self.pinches) >= 3
+            and self.pinches[-1][1]
+            and self.stamp - self.pinches[-1][0] < 0.24
+            and self.stamp - self.pinches[-3][0] < 0.65
+        ):
+            return "Double pinch"
         pts = [p for t, p in self.trail if self.stamp - t < 0.32]
         if len(pts) < 4:
             return ""

@@ -60,6 +60,9 @@ class TrackedPose:
                     break
                 if len(s) == 21 and not good[[0, 4, 8, 12, 16, 20]].all():
                     break
+                # Do not let one bad flow vector enlarge the next neural crop.
+                if not good.all():
+                    moved[~good] = p[~good] + np.median(moved[good] - p[good], axis=0)
                 updated.append((moved, s * good))
         if not updated or len(updated) != len(self.poses):
             boxes = self.model.det_model(frame)

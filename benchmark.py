@@ -1,10 +1,8 @@
 """Offline evaluation on labeled webcam images. Bench plans never replace live engines."""
 
 import argparse
-import io
 import json
 import tempfile
-import zipfile
 from pathlib import Path
 from time import perf_counter
 
@@ -15,7 +13,7 @@ import acceleration as gpu
 import digits
 import vision
 from console import Console
-from extras import HAND, ROOT, World
+from extras import HAND, ROOT, World, lite
 from tracking import overlap
 
 
@@ -30,26 +28,6 @@ def compare(found, truth):
                 hits += 1
                 remaining.remove(match)
     return np.array([hits, len(found), len(truth)])
-
-
-def lite():
-    from ai_edge_litert.interpreter import Interpreter
-
-    with (
-        zipfile.ZipFile(ROOT / "gesture.task") as task,
-        zipfile.ZipFile(io.BytesIO(task.read("hand_landmarker.task"))) as bundle,
-    ):
-        net = Interpreter(
-            model_content=bundle.read("hand_landmarks_detector.tflite"), num_threads=1
-        )
-    net.allocate_tensors()
-
-    def run(x):
-        net.set_tensor(net.get_input_details()[0]["index"], x)
-        net.invoke()
-        return [net.get_tensor(v["index"]) for v in net.get_output_details()]
-
-    return run
 
 
 def variants(kind, path, train):
@@ -107,11 +85,13 @@ def evaluate(run, crops):
         if ok.all():
             valid += 1
             hits += int((scores > 0.5).sum() == n)
-    return f"count {hits}/{len(crops)} usable {valid} median {np.median(times):.2f} ms"
+    return f"count {hits}/{len(crops)} usable {valid} median {np.median(times):.2f} ms p95 {np.percentile(times, 95):.2f} ms"
 
 
 def trials(crops, train, accelerated):
     import onnxruntime as ort
+
+    ort.disable_telemetry_events()
 
     with tempfile.TemporaryDirectory() as folder:
         for kind in ("LiteRT", "fp32", "fp16", "int8"):
@@ -169,6 +149,8 @@ def main(args):
     crops, train, miss = [], [], []
     boxes = np.zeros(3, int)
     total = rtm = fused = aims = 0
+    per_digit = np.zeros((5, 2), int)
+    timings = []
     samples = json.loads(args.manifest.read_text())
     calibration = {v["image"] for v in samples if v.get("calibration")}
     for row in samples:
@@ -176,10 +158,13 @@ def main(args):
         frame = cv.imread(str(args.manifest.parent / image))
         if frame is None:
             raise ValueError(image)
+        frame = ui.lens.correct(frame)
         if image in calibration and not row.get("calibration"):
             raise ValueError("Calibration image reused in evaluation")
         if "fingers" in row or "aim" in row or row.get("calibration"):
+            start = perf_counter()
             hands = infer("hands", frame)
+            timings.append(1000 * (perf_counter() - start))
             if len(hands) == 1:
                 data = World.crop(frame, hands[0][0])
                 if data is not None:
@@ -191,6 +176,19 @@ def main(args):
                 continue
             if "fingers" in row:
                 total += 1
+                if "digits" in row:
+                    expected = np.array(row["digits"])
+                    if (
+                        expected.shape != (5,)
+                        or not np.isin(expected, [0, 1]).all()
+                        or sum(expected) != row["fingers"]
+                    ):
+                        raise ValueError(
+                            "digits must have five thumb-first bits matching fingers"
+                        )
+                    per_digit[:, 1] += 1
+                    if len(hands) == 1 and hands[0][2] is not None:
+                        per_digit[:, 0] += np.asarray(hands[0][2]) == expected
                 raw = [vision.fingers(p) for p, _ in models["hands"].predict.poses]
                 rtm += int(
                     bool(raw)
@@ -203,6 +201,7 @@ def main(args):
                 for a in ui.profiles:
                     a.reset()
                 ui.last_wrist = None
+                ui.hand_ids = hands.ids
                 ui.arm_poses = infer("body", frame)
                 ui.point(frame.copy(), hands, hands.world, perf_counter())
                 size = np.array(frame.shape[1::-1])
@@ -211,10 +210,21 @@ def main(args):
         if "objects" in row:
             boxes += compare(infer("objects", frame), row["objects"])
     print(f"RTMPose counts {rtm}/{total}, fused {fused}/{total}")
+    if per_digit[0, 1]:
+        print(
+            "Correct by digit (thumb first) / labeled", per_digit[:, 0], per_digit[0, 1]
+        )
+    if len(timings) > 1:
+        print(
+            "Cold frame excluded, hand pipeline ms median / p95",
+            np.percentile(timings[1:], [50, 95]),
+        )
     print("Objects matched / predicted / annotated", boxes)
     print(
         f"Calibrated aim {len(miss)}/{aims}",
-        f"mean miss {np.mean(miss):.1f} px" if miss else "",
+        f"mean miss {np.mean(miss):.1f} px p95 {np.percentile(miss, 95):.1f} px"
+        if miss
+        else "",
     )
     if args.precision and crops:
         trials(crops, train, gpu.use_gpu(args))

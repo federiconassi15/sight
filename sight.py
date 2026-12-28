@@ -21,6 +21,22 @@ from runtime import Camera, pressure
 KINDS = ("hands", "body", "objects")
 
 
+def cadence(kind, args):
+    fps = getattr(args, "fps", 45)
+    if kind == "hands":
+        return 1 / fps
+    pressure = max(1.0, min(2.5, getattr(args, "hand_latency", 0) * fps / 1.35))
+    if getattr(args, "hot", False):
+        pressure = max(pressure, 2.0)
+    if kind == "body":
+        return (
+            max(0.022, 1 / fps) * min(1.6, pressure)
+            if getattr(args, "aiming", False)
+            else 0.032 * pressure
+        )
+    return max(0.05, 0.11 if getattr(args, "moving", False) else 0.05) * pressure
+
+
 class Worker(threading.Thread):
     """One running frame and one replacement, never an unbounded backlog."""
 
@@ -31,6 +47,7 @@ class Worker(threading.Thread):
         self.latest = (0, [], "loading")
         self.finished = 0
         self.active = True
+        self.rate = 0.0
 
     def submit(self, item):
         if not self.active:
@@ -44,6 +61,8 @@ class Worker(threading.Thread):
     def run(self):
         try:
             predict = vision.load(self.kind, self.args)
+            window = monotonic()
+            completed = 0
             while True:
                 timestamp, frame = self.pending.get()
                 if frame is None:
@@ -51,6 +70,10 @@ class Worker(threading.Thread):
                 started = monotonic()
                 result = predict(frame)
                 self.finished = monotonic()
+                completed += 1
+                if self.finished - window >= 1:
+                    self.rate = completed / (self.finished - window)
+                    window, completed = self.finished, 0
                 backend = "TRT" if gpu.use_gpu(self.args) else ""
 
                 cached = getattr(predict, "reused", False)
@@ -67,20 +90,18 @@ class Worker(threading.Thread):
                         )
                     ).strip(),
                 )
-                interval = {
-                    "hands": 1 / getattr(self.args, "fps", 45),
-                    "body": 0.032,
-                    "objects": 0.05,
-                }[self.kind]
-                if self.kind == "objects" and getattr(self.args, "moving", False):
-                    interval = 0.11
-                if self.kind == "body" and getattr(self.args, "aiming", False):
-                    interval = 1 / max(30, self.args.fps)
-                if getattr(self.args, "hot", False) and self.kind != "hands":
-                    interval *= 2
+                if self.kind == "hands":
+                    elapsed = self.finished - timestamp
+                    self.args.hand_latency = (
+                        0.8 * getattr(self.args, "hand_latency", elapsed)
+                        + 0.2 * elapsed
+                    )
+                interval = cadence(self.kind, self.args)
                 if not result:
                     interval = max(interval, 0.05)
-                sleep(max(0, interval - monotonic() + started))
+                # Wait for the next capture during the remaining budget.
+                # An early wake avoids missing the next frame by one scheduler tick.
+                sleep(max(0, interval - monotonic() + started - 0.0015))
         except Exception:  # noqa: BLE001 - isolate optional model failures
             traceback.print_exc()
             self.latest = (0, [], "ERROR - see terminal")
@@ -133,7 +154,7 @@ def main(args):
             if latest is not None and now - latest[0] < 1:
                 stamp, frame = latest
                 if stamp != last and now >= next_frame:
-                    next_frame = max(next_frame + 1 / args.fps, now + 0.5 / args.fps)
+                    next_frame = max(next_frame + 1 / args.fps, now + 0.25 / args.fps)
                     waiting = False
                     count += 1
                     if now - start >= 1:
@@ -154,6 +175,7 @@ def main(args):
                     ]
                     object_stamp = stamp
                     for i, w in enumerate(workers):
+                        ts = 0
                         if (
                             w.active
                             and ui.reader.image is None
@@ -165,14 +187,14 @@ def main(args):
                             if ts and (
                                 now - ts
                                 < (
-                                    min(0.26, args.expire)
+                                    min(0.16, args.expire)
                                     if w.kind == "hands"
-                                    else args.expire
+                                    else min(args.expire, 0.32 if args.moving else 0.75)
                                 )
                                 or (
                                     w.kind == "objects"
                                     and now - w.finished < args.expire
-                                    and now - ts < 4
+                                    and now - ts < (0.35 if args.moving else 0.8)
                                 )
                             ):
                                 data[w.kind] = items
@@ -186,6 +208,8 @@ def main(args):
                                 state = "lag"
                         else:
                             state = "off"
+                        if ui.stats and w.active and w.rate and ts:
+                            state += f" {w.rate:.0f}Hz"
                         status.append(f"{i + 1} {w.kind} {state}")
                     if ui.stats:
                         status.insert(

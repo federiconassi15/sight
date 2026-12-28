@@ -1,6 +1,6 @@
 """Live OpenCV controls. Inference jobs never write into the display image."""
 
-import shutil
+from collections import deque
 from hashlib import sha256
 from time import monotonic
 
@@ -14,9 +14,9 @@ import geometry
 import people
 import pointing as pt
 import products
-from aim import TARGETS, Aim
+from aim import Aim
 from display import FOOT, LABELS, boxes, panel, relative
-from lab import Lab, inventory
+from lab import inventory
 from overlay import CYAN, GOLD, INK, MINT, render, tag
 from reader import TextView
 from runtime import Job, pull
@@ -73,7 +73,7 @@ class Console:
         self.scene = Scene()
         self.bodies = people.Bodies()
         self.gallery = people.Gallery()
-        self.lab = Lab()
+        self.open_samples = deque(maxlen=15)
         self.reader = TextView()
         self.depth = Job()
         self.identity = Job()
@@ -126,7 +126,12 @@ class Console:
             )
             if known:
                 return o, (known, "Local visual match " + self.catalog.previous)
-            return o, inspect_crop(image, self.args.llama)
+            detail, evidence = inspect_crop(image, self.args.llama)
+            if o and not detail and not self.hot:
+                brand = self.catalog.suggest(image)
+                if brand:
+                    evidence = f"Possible {brand} logo / " + evidence
+            return o, (detail, evidence)
 
         if manual:
             self.read.next = 0
@@ -303,6 +308,13 @@ class Console:
                     self.message = str(exc)[:65]
                     self.lens.active = False
             return
+        if (
+            self.aim.samples is not None
+            and key == 32
+            and (self.hand_stamp is None or self.last_ray != self.hand_stamp)
+        ):
+            self.message = "Hold steady with a visible index"
+            return
         if self.aim.samples is not None and key in (8, 127):
             self.message = self.aim.undo()
             self.changed = monotonic()
@@ -314,6 +326,15 @@ class Console:
             self.reader.toggle(self.frame)
             return
         now = monotonic()
+        if key == ord("0"):
+            if self.frame is None or not self.aim.compatible(self.frame.shape[1::-1]):
+                self.message = "Press P to calibrate this hand first"
+                return
+            self.flags[0] = self.flags[1] = self.flags[3] = True
+            self.direct = self.help = False
+            self.aim_only = True
+            self.aim.check()
+            return
         if key == ord("u"):
             self.edit("screen")
         if key == ord("n"):
@@ -322,9 +343,9 @@ class Console:
             self.edit("logo", self.pin or self.focus)
         if key == ord("w"):
             self.message = (
-                digits.calibrate(self.open_pose)
-                if self.open_pose is not None
-                else "Show one open hand"
+                digits.calibrate([p for _, _, p in self.open_samples])
+                if len(self.open_samples) >= 6
+                else "Hold one open hand steady, then press W"
             )
         if key == ord("l"):
             geometry.board(pt.HOME / "checkerboard.png")
@@ -371,8 +392,9 @@ class Console:
         if key == ord("t"):
             self.flags[8] = True
             self.tool = (self.tool + 1) % 3
-            self.lab.mode = 0
-            self.message = ["Gestures", "Body metrics", "Inventory"][self.tool]
+            self.message = ["Tracking confidence", "Body metrics", "Inventory"][
+                self.tool
+            ]
         if key in b"123456789":
             i = key - 49
             self.flags[i] = not self.flags[i]
@@ -389,7 +411,9 @@ class Console:
                 self.flags[4] = self.flags[5] = False
             elif i == 2:
                 self.flags[6] = False
+                self.args.instances = (0, [])
             if i in (0, 3):
+                self.target_uid = self.last_target = self.pinch_started = None
                 self.aim.samples = None
                 self.aim.reset()
             if i in (1, 5):
@@ -397,9 +421,8 @@ class Console:
             if i == 2:
                 self.pin = self.focus = None
                 self.scene = Scene()
+                self.held.clear()
                 self.reference = None
-            if i in (0, 8):
-                self.lab.mode = 0
             self.message = LABELS[i] + (" ON" if self.flags[i] else " OFF")
             if self.flags[i] and i >= 3:
                 self.message += [
@@ -465,19 +488,8 @@ class Console:
             else:
                 self.message = "X again to erase all face profiles"
                 self.delete = now + 3
-        if key == ord("g") and self.flags[8]:
-            self.message = self.lab.record()
-        if key in b"akm" and self.flags[8]:
-            self.tool = 0
-            mode = b"akm".index(key) + 1
-            if mode == 3 and not shutil.which("xdotool"):
-                self.message = "Mouse needs xdotool"
-            else:
-                self.lab.mode = 0 if self.lab.mode == mode else mode
         if key == ord("c"):
-            self.pin = None
-            self.lab.lines.clear()
-            self.lab.typed = ""
+            self.pin = self.last_target = self.target_uid = None
             self.message = ""
 
     def point(self, im, hands, world, now):
@@ -498,7 +510,7 @@ class Console:
             o
             for p, s, bits in hands
             if gesture(bits) != "Pointing"
-            and min(s[4], s[8]) > 0.25
+            and min(s[4], s[8]) > 0.35
             and (o := pt.holding(grip_candidates, p, bits))
         }
         focus = None
@@ -507,13 +519,18 @@ class Console:
         candidates = []
         pinched = False
         for index, (p, s, bits) in enumerate(hands):
-            if self.target_uid is not None and (
-                index >= len(self.hand_ids) or self.hand_ids[index] != self.target_uid
-            ):
+            if self.target_uid is None or now - self.last_target_time > 0.48:
+                continue
+            if index >= len(self.hand_ids) or self.hand_ids[index] != self.target_uid:
                 continue
             length = max(8, distance(p[0], p[9]))
             if (
-                min(s[4], s[8]) > 0.3
+                min(s[4], s[8]) > 0.38
+                and (
+                    index not in world
+                    or distance(world[index][4], world[index][8])
+                    < 0.31 * distance(world[index][0], world[index][9])
+                )
                 and distance(p[4], p[8]) < 0.24 * length
                 and self.flags[3]
                 and not calibrating
@@ -522,9 +539,11 @@ class Console:
         if pinched and not self.pinch_used:
             if self.pinch_started is None:
                 self.pinch_started = stamp
+                self.pinch_target = self.last_target
             if (
                 stamp - self.pinch_started > 0.12
-                and now - self.last_target_time < 0.65
+                and self.last_target is self.pinch_target
+                and now - self.last_target_time < 0.48
                 and self.last_target in self.scene.visible
             ):
                 self.pin = self.last_target
@@ -536,6 +555,9 @@ class Console:
         for i, (p, s, bits) in enumerate(hands):
             if not self.flags[3]:
                 break
+            hidden = getattr(hands, "hidden", [])
+            if i < len(hidden) and hidden[i][[0, 5, 6, 7, 8]].any():
+                continue
             xyz = world.get(i)
             pointing = gesture(bits) == "Pointing"
             if (
@@ -555,7 +577,7 @@ class Console:
                 pt.extended(xyz) and (bits is None or sum(bits[2:]) == 0)
             ):
                 continue
-            if min(s[0], s[5], s[8]) < 0.17 or not np.isfinite(xyz).all():
+            if min(s[0], s[5], s[6], s[7], s[8]) <= 0.28 or not np.isfinite(xyz).all():
                 continue
             candidates.append((p, xyz, i))
         if calibrating and len(candidates) != 1:
@@ -574,6 +596,7 @@ class Console:
                 arm is not None
                 and self.frozen_side is None
                 and self.aim in self.profiles
+                and not self.aim.testing
             ):
                 side = arm[1]
                 if side != self.side and (not calibrating or not self.aim.samples):
@@ -584,7 +607,16 @@ class Console:
                     self.aim.reset()
                     if calibrating:
                         self.aim.start()
-            signals, confidence = geometry.cues(p, arm, size, self.eye)
+            if (
+                calibrating
+                and arm is not None
+                and arm[1] != self.side
+                and (self.aim.samples or self.aim.testing)
+            ):
+                self.aim.reset()
+                self.caption = "Use the same hand for every marker"
+                candidates = []
+            signals, confidence = geometry.cues(p, arm, size, self.eye, partial=True)
             if (
                 self.last_wrist is None
                 or distance(self.last_wrist, p[0]) > max(90, distance(p[0], p[9]))
@@ -601,13 +633,13 @@ class Console:
                 pt.arrow(im, p[8], d)
             if self.aim_only or calibrating:
                 physical = (
-                    geometry.screen_ray(p, d, size, self.screen)
+                    geometry.screen_ray(p, d, size, self.screen, self.lens.params)
                     if self.screen is not None
                     else None
                 )
                 self.aim.direct = self.direct
                 pos = self.aim.project(p, d, size, stamp, signals, confidence, physical)
-                self.last_aim_time = now
+                self.last_aim_time = stamp
                 if not calibrating:
                     focus = pt.target(objects, pos, self.focus)
                     if self.direct or not self.aim.compatible(size):
@@ -631,7 +663,12 @@ class Console:
                 focus, pos = geometry.depth_hit(depth, p[8], d, size, ahead)
                 if focus is None:
                     focus, pos = pt.side_hit(ahead, p[8], d)
-            if pos is not None and not calibrating:
+            if (
+                pos is not None
+                and not calibrating
+                and np.all(pos >= 0)
+                and np.all(pos < size)
+            ):
                 if focus is not None:
                     self.last_target, self.last_target_time = focus, stamp
                     self.target_uid = uid
@@ -644,8 +681,10 @@ class Console:
         elif calibrating or now - self.last_ray > 0.16:
             self.aim.reset()
         if calibrating:
+            if not candidates:
+                self.aim.reset()
             n = len(self.aim.samples)
-            pos = np.int32(TARGETS[n] * size)
+            pos = np.int32(self.aim.targets[n] * size)
             # Keep all detection overlays out of the calibration view.
             color = MINT if self.aim.ready else GOLD
             cv.circle(im, tuple(pos), 24, INK, 5)
@@ -653,12 +692,14 @@ class Console:
             cv.drawMarker(im, tuple(pos), INK, cv.MARKER_CROSS, 36, 5)
             cv.drawMarker(im, tuple(pos), color, cv.MARKER_CROSS, 36, 2)
             step = f"Fit {n + 1}/9" if n < 9 else f"Check {n - 8}/3"
+            if self.aim.testing:
+                step = f"Test {n + 1}/5"
             action = (
                 "SPACE"
                 if self.aim.ready
                 else "Hold steady"
                 if candidates
-                else "Point with one hand"
+                else self.caption or "Point with one hand"
             )
             name = "L" if self.side == 0 else "R"
             tag(im, 8, 8, name + "   " + step + "    " + action, INK, color, 0.58)
@@ -666,9 +707,9 @@ class Console:
             self.args.focus = None
             return
         for o in held:
-            self.held.setdefault(o, now)
+            self.held.setdefault(o, stamp)
         self.held = {o: t for o, t in self.held.items() if o in held}
-        grips = [o for o, t in self.held.items() if now - t > 0.14]
+        grips = [o for o, t in self.held.items() if stamp - t > 0.14]
         self.scene.grips(grips)
         self.args.gripped = bool(grips)
         if grips:
@@ -692,19 +733,24 @@ class Console:
         if self.learning.result:
             self.message = self.learning.result[1]
             self.learning.result = None
-        if self.flags[6]:
+        if self.flags[6] and not self.hot and not self.read.busy:
             self.burst.add(self.focus, frame)
         else:
             self.burst.add(None, frame)
         if self.mask.result:
-            started, (o, mask) = self.mask.result
-            if started > getattr(o, "neural", -1):
+            started, (o, mask, original) = self.mask.result
+            if (
+                started > getattr(o, "neural", -1)
+                and now - started < 0.5
+                and o in items
+                and overlap(original, o.box) > 0.75
+            ):
                 o.mask = mask
             self.mask.result = None
         if self.read.result:
             _, (o, (detail, text)) = self.read.result
             self.read.result = None
-            if o in items:
+            if o in items and o.evidence != "User correction":
                 o.detail, o.evidence = detail, text
             if o is None or self.focus is o:
                 self.message = f"{detail or 'Scan'} / {text}"
@@ -720,7 +766,7 @@ class Console:
                 and now - getattr(obj, "neural", -10) > 0.5
             ):
                 box = obj.box
-                self.mask.start(0.18, lambda: (obj, segment(frame, box)))
+                self.mask.start(0.18, lambda: (obj, segment(frame, box), box))
                 if self.mask.busy:
                     obj.scanned = now
             if (
@@ -807,6 +853,24 @@ class Console:
         self.open_pose = world.get(0) if len(data.get("hands", [])) == 1 else None
         raw_hands = data.get("hands")
         self.hand_ids = getattr(raw_hands, "ids", [])
+        if (
+            self.open_pose is None
+            or not self.hand_ids
+            or self.hand_stamp is None
+            or raw_hands[0][2] != (True,) * 5
+            or np.any(getattr(raw_hands, "hidden", []))
+        ):
+            self.open_samples.clear()
+        else:
+            if self.open_samples and (
+                self.open_samples[-1][1] != self.hand_ids[0]
+                or self.hand_stamp - self.open_samples[-1][0] > 0.15
+            ):
+                self.open_samples.clear()
+            if not self.open_samples or self.open_samples[-1][0] != self.hand_stamp:
+                self.open_samples.append(
+                    (self.hand_stamp, self.hand_ids[0], self.open_pose)
+                )
         if self.aim.samples is not None:
             im = frame.copy()
             self.point(im, data.get("hands", []), world, now)
@@ -819,8 +883,6 @@ class Console:
             ):
                 info = self.message
             return panel(im, self.flags, info, False)
-        if "hands" in data:
-            data["hands"] = list(data["hands"])
 
         items = self.scene.update(data.get("objects", []), stamp)
         when, instances = getattr(self.args, "instances", (0, []))
@@ -892,13 +954,9 @@ class Console:
         if self.flags[8]:
             if self.tool == 2:
                 inventory(im, self.scene, now, self.focus)
-            if self.tool == 0:
-                self.lab.hands(im, hands, world.get(0), now)
-                if getattr(raw_hands, "ids", None):
-                    conf = " ".join(
-                        str(round(v * 100)) for v in raw_hands.confidence[0]
-                    )
-                    self.caption = f"Hand {raw_hands.ids[0]}    Finger confidence %   {conf}    {raw_hands.motion[0]}"
+            if self.tool == 0 and getattr(raw_hands, "ids", None):
+                conf = " ".join(str(round(v * 100)) for v in raw_hands.confidence[0])
+                self.caption = f"Hand {raw_hands.ids[0]}    Finger confidence %   {conf}    {raw_hands.motion[0]}"
         _h, w = im.shape[:2]
         cv.rectangle(im, (w - 124, 83), (w - 6, 116), INK, -1)
         cv.rectangle(im, (w - 124, 83), (w - 6, 116), CYAN, 1)

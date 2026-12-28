@@ -162,7 +162,11 @@ def reconstruct(frames):
         im = cv.resize(im, (w, h))
         plane = cv.cvtColor(im, cv.COLOR_BGR2GRAY).astype(np.float32)
         (dx, dy), score = cv.phaseCorrelate(gray, plane)
-        if score < 0.42 or abs(dx) + abs(dy) > min(h, w) * 0.12:
+        if (
+            not np.isfinite([score, dx, dy]).all()
+            or score < 0.42
+            or abs(dx) + abs(dy) > min(h, w) * 0.12
+        ):
             continue
         warp = np.float32([[1, 0, dx * 2], [0, 1, dy * 2]])
         test = cv.warpAffine(
@@ -187,13 +191,100 @@ def reconstruct(frames):
             )
             residual = cv.resize(img - expected, shape, interpolation=cv.INTER_CUBIC)
             high += 0.55 * cv.warpAffine(
-                residual,
+                np.clip(residual, -24, 24),
                 warp,
                 shape,
                 flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP,
                 borderMode=cv.BORDER_REFLECT,
             )
     return np.uint8(np.clip(high, 0, 255))
+
+
+BRANDS = "Logitech Sony Dell HP Lenovo Apple Samsung ASUS Acer NVIDIA Intel Canon Nikon Microsoft Razer Anker Google JBL Espressif Arduino Corsair SanDisk Kingston Xiaomi Nintendo Panasonic Philips Bose Huawei SteelSeries MSI HyperX Epson LG BenQ Brother TP-Link Gigabyte AMD Beats Sennheiser Wacom D-Link Ugreen Aukey Alienware Elgato Seagate Fujifilm Motorola OnePlus OtterBox Garmin Cisco NETGEAR Belkin GoPro Casio Sharp Olympus Duracell Energizer".split()  # noqa: SIM905
+BRANDS = list(dict.fromkeys(BRANDS)) + [
+    "Raspberry Pi",
+    "Western Digital",
+    "Cooler Master",
+]
+NEGATIVE = [
+    "an unbranded object",
+    "a human hand",
+    "text with no logo",
+    "a plain surface",
+    "an unfamiliar company logo",
+    "a generic electronics device",
+]
+
+
+def normalize(a):
+    return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-8)
+
+
+def consensus(scores):
+    """Both views must beat competing brands and the no-logo prompts."""
+    winners = scores.argmax(1)
+    if winners[0] >= len(BRANDS) or len(set(winners)) != 1:
+        return ""
+    top = np.sort(scores, axis=1)[:, -2:]
+    if (
+        not np.isfinite(top).all()
+        or top[:, 1].min() < 0.245
+        or min(top[:, 1] - top[:, 0]) < 0.025
+    ):
+        return ""
+    return BRANDS[winners[0]]
+
+
+class Brand:
+    def __init__(self, accelerated):
+        from tokenizers import Tokenizer
+
+        from extras import session
+
+        tokenizer = Tokenizer.from_file(str(ROOT / "clip-tokens.json"))
+        tokenizer.enable_padding(length=77, pad_id=0)
+        tokenizer.enable_truncation(max_length=77)
+        phrases = [f"a photo of the {brand} logo" for brand in BRANDS] + NEGATIVE
+        inputs = np.array([v.ids for v in tokenizer.encode_batch(phrases)], np.int64)
+        text = session("clip-text.onnx")
+        self.labels = normalize(
+            np.vstack(
+                [
+                    text.run(["text_embeds"], {"input_ids": inputs[k : k + 8]})[0]
+                    for k in range(0, len(inputs), 8)
+                ]
+            )
+        )
+        self.vision = Runner("clip", "clip-image.onnx", accelerated)
+
+    def guess(self, image):
+        h, w = image.shape[:2]
+        if min(h, w) < 64 or cv.cvtColor(image, cv.COLOR_BGR2GRAY).std() < 12:
+            return ""
+        scores = []
+        for crop in [image, image[h // 8 : h - h // 8, w // 8 : w - w // 8]]:
+            blob = cv.dnn.blobFromImage(crop, 1 / 255, (256, 256), swapRB=True)
+            v = self.vision(blob)[0].reshape(-1).copy()
+            scores.append(self.labels @ normalize(v))
+        return consensus(np.array(scores))
+
+
+def codes(image):
+    try:
+        import hashlib
+
+        import zxingcpp
+
+        # Keep only hashes of retail product codes, never arbitrary QR payloads.
+        return {
+            hashlib.sha256(v.text.encode()).hexdigest()
+            for v in zxingcpp.read_barcodes(image)
+            if v.text.isdigit()
+            and len(v.text) in (8, 12, 13, 14)
+            and str(v.format).replace("_", "").upper().startswith(("EAN", "UPC", "ITF"))
+        }
+    except (ImportError, RuntimeError, ValueError):
+        return set()
 
 
 class Catalog:
@@ -204,7 +295,24 @@ class Catalog:
         self.previous = ""
         self.accelerated = accelerated
         self.net = None
+        self.brand = None
+        self.brand_available = all(
+            (ROOT / name).is_file()
+            for name in ("clip-image.onnx", "clip-text.onnx", "clip-tokens.json")
+        )
         self.orb = cv.ORB_create(450, edgeThreshold=8, fastThreshold=9)
+
+    def suggest(self, crop):
+        if not self.brand_available:
+            return ""
+        try:
+            if self.brand is None:
+                self.brand = Brand(self.accelerated)
+            return self.brand.guess(crop)
+        except Exception as exc:  # noqa: BLE001 - optional model runtime errors
+            self.brand_available = False
+            print("Visual brand suggestions unavailable", exc, flush=True)
+            return ""
 
     def describe(self, crop):
         small = cv.resize(crop, (224, 224))
@@ -223,6 +331,7 @@ class Catalog:
             v = self.net(np.float32(rgb.transpose(2, 0, 1)[None]))[0].ravel().copy()
             vector = v / max(1e-8, np.linalg.norm(v))
         return {
+            "codes": np.array(sorted(codes(crop)), dtype="U64"),
             "vector": vector,
             "xy": np.float32([p.pt for p in points]),
             "orb": desc if desc is not None else np.empty((0, 32), np.uint8),
@@ -255,6 +364,16 @@ class Catalog:
                 with np.load(file) as data:
                     name = str(data["name"])
                     logo = bool(data["logo"])
+                    if (
+                        len(q["codes"]) == 1
+                        and "codes" in data
+                        and len(data["codes"]) == 1
+                        and not logo
+                    ):
+                        if data["codes"][0] == q["codes"][0]:
+                            source[name] = file
+                            ranked[name] = 1000
+                        continue
                     v = data["vector"]
                     sim = (
                         float(v @ q["vector"])
@@ -267,6 +386,12 @@ class Catalog:
                             data["orb"], q["orb"], k=2
                         )
                         good = [a for a, b in pairs if a.distance < 0.72 * b.distance]
+                        good = list(
+                            {
+                                m.trainIdx: m
+                                for m in sorted(good, key=lambda m: -m.distance)
+                            }.values()
+                        )
                         if len(good) >= 9:
                             m, mask = cv.findHomography(
                                 data["xy"][[a.queryIdx for a in good]],
@@ -274,8 +399,16 @@ class Catalog:
                                 cv.RANSAC,
                                 4,
                             )
-                            if m is not None:
-                                inliers = int(mask.sum())
+                            if m is not None and mask.mean() > 0.45:
+                                corners = np.float32(
+                                    [[[0, 0], [224, 0], [224, 224], [0, 224]]]
+                                )
+                                quad = cv.perspectiveTransform(corners, m)[0]
+                                if (
+                                    cv.isContourConvex(quad)
+                                    and 450 < cv.contourArea(quad) < 224**2 * 5
+                                ):
+                                    inliers = int(mask.sum())
                     if (
                         inliers >= 10 or (not logo and sim > 0.965 and inliers >= 4)
                     ) and inliers + sim * 4 > ranked.get(name, 0):

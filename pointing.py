@@ -145,6 +145,10 @@ def holding(objects, p, bits):
         delta = (
             np.linalg.norm(contacts - np.clip(contacts, [x, y], [r, b]), axis=1) / palm
         )
+        if o.mask is not None:
+            inside = [v for v in contacts if contains(o.box, v)]
+            if inside and not any(o.on_surface(v) for v in inside):
+                continue
         if delta[0] < 0.35 and min(delta[1:5]) < 0.28 and (delta < 0.32).sum() >= 3:
             choices.append((delta.mean() + area(o.box) / palm**2 * 0.025, o))
     return min(choices, key=lambda a: a[0])[1] if choices else None

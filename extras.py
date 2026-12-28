@@ -12,7 +12,24 @@ ROOT = Path.home() / ".cache" / "sight"
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
+CLIP_URL = "https://huggingface.co/Xenova/mobileclip_s0/resolve/757d59c9c6870a76a4b0306f05f5061bca15c39f/"
 MODELS = {
+    "mobileclip-LICENSE": (
+        CLIP_URL + "LICENSE",
+        "18e4e6b95d7272051fabdad125ba0467549c181ef20b7fa0eafbac3825471483",
+    ),
+    "clip-text.onnx": (
+        CLIP_URL + "onnx/text_model_quantized.onnx",
+        "b8557b10e5c23a0126c6d2e6eba48d240484979007917d128953b31618a04211",
+    ),
+    "clip-tokens.json": (
+        CLIP_URL + "tokenizer.json",
+        "72ed5c96db5729294468543e4bc75fce14ca63f58e37300290189ba1c1e52b85",
+    ),
+    "clip-image.onnx": (
+        CLIP_URL + "onnx/vision_model.onnx",
+        "17d3c037b1d488c10c50e09f6009ea5a198caef4e0e8f4ea5617b7cb2d067ac0",
+    ),
     "yolo26n-seg.pt": (
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-seg.pt",
         "361fbfabab285c3237700b6bb91d7ecfa602cd945fffda8dbe1242829b71e73f",
@@ -65,6 +82,8 @@ def setup():
 
 def session(name):
     import onnxruntime as ort
+
+    ort.disable_telemetry_events()
 
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
@@ -119,17 +138,42 @@ class Classifier:
         return int(scores.argmax()), float(scores.max())
 
 
+def lite():
+    import io
+    import zipfile
+
+    from ai_edge_litert.interpreter import Interpreter
+
+    with (
+        zipfile.ZipFile(ROOT / "gesture.task") as task,
+        zipfile.ZipFile(io.BytesIO(task.read("hand_landmarker.task"))) as bundle,
+    ):
+        net = Interpreter(
+            model_content=bundle.read("hand_landmarks_detector.tflite"), num_threads=1
+        )
+    net.allocate_tensors()
+
+    def run(x):
+        net.set_tensor(net.get_input_details()[0]["index"], x)
+        net.invoke()
+        return [net.get_tensor(v["index"]) for v in net.get_output_details()]
+
+    return run
+
+
 class World:
     def __init__(self, accelerated=False):
         self.engine = None
         if accelerated:
             import acceleration as gpu
 
-            if gpu.engine_path("hand3d").exists():
-                try:
-                    self.engine = gpu.Engine("hand3d")
-                except RuntimeError as err:
-                    print("Hand refinement", err)
+            for key in ("hand3d-pixels", "hand3d"):
+                if gpu.engine_path(key).exists():
+                    try:
+                        self.engine = gpu.Engine(key)
+                        break
+                    except RuntimeError as err:
+                        print("Hand refinement", err)
         if self.engine is None:
             self.net = session(HAND)
         self.gesture = None
@@ -139,9 +183,11 @@ class World:
         except (RuntimeError, ImportError, ValueError, OSError) as exc:
             print("Gesture classifier unavailable", exc)
         self.label = (0, 0.0)
+        self.backup = None
+        self.retry_after = 0
 
     @staticmethod
-    def crop(frame, p):
+    def crop(frame, p, pixels=False):
         # Rotate the crop so fingers point up, then undo the rotation on all world landmarks.
         x, y = p[9] - p[0]
         radius = np.hypot(x, y)
@@ -160,11 +206,17 @@ class World:
             )
         else:
             crop = cv.warpAffine(frame, matrix, (224, 224))
-        tensor = np.ascontiguousarray(crop[None, :, :, ::-1], dtype=np.float32) / 255
+        tensor = (
+            crop[None]
+            if pixels
+            else np.ascontiguousarray(crop[None, :, :, ::-1], dtype=np.float32) / 255
+        )
         return tensor, rotation, local, center, scale
 
     def __call__(self, frame, p):
-        data = self.crop(frame, p)
+        data = self.crop(
+            frame, p, self.engine is not None and self.engine.key == "hand3d-pixels"
+        )
         if data is None:
             return None
         tensor, rotation, local, center, scale = data
@@ -173,7 +225,30 @@ class World:
             if self.engine
             else self.net.run(None, {"input_1": tensor})
         )
-        if conf.item() < 0.48 or not np.isfinite(world).all():
+        # Run the alternate landmarker only on weak crops, with a bounded retry rate.
+        from time import monotonic
+
+        if conf.item() < 0.60 and monotonic() >= self.retry_after:
+            self.retry_after = monotonic() + 0.16
+            try:
+                if self.backup is None:
+                    self.backup = lite()
+                x = (
+                    tensor
+                    if tensor.dtype != np.uint8
+                    else tensor[:, :, :, ::-1].astype(np.float32) / 255
+                )
+                alternative = self.backup(x)
+                if alternative[1].item() > 0.80:
+                    raw, conf, side, world = alternative
+            except (ValueError, RuntimeError, ImportError, KeyError, OSError) as exc:
+                self.retry_after = float("inf")
+                print("Alternate landmark model unavailable", exc)
+        if (
+            not 0.48 <= conf.item()
+            or not np.isfinite(world).all()
+            or not np.isfinite(raw).all()
+        ):
             return None
         delta = raw.reshape(-1, 3)[:, :2] - (local - center) * scale - 112
         if np.median(np.linalg.norm(delta, axis=1)) > 36:

@@ -139,6 +139,9 @@ class Aim:
         self.path = Path(path)
         self.matrix = None
         self.body_matrix = None
+        self.corrections = np.empty((0, 4))
+        self.testing = False
+        self.targets = TARGETS
         self.quality = 0.0
         self.bias = np.zeros(2)
         self.uncertainty = 0.025
@@ -161,6 +164,8 @@ class Aim:
                         self.body_matrix = data["body"]
                     if "bias" in data:
                         self.bias = data["bias"]
+                    if "local" in data:
+                        self.corrections = data["local"]
         except (OSError, KeyError, ValueError, TypeError):
             pass
 
@@ -181,7 +186,16 @@ class Aim:
         noise = np.percentile(abs(group - np.median(group, 0)), 80, axis=0)
         return bool(noise[:2].max() < 0.025 and noise[2:4].max() < 0.085)
 
+    def check(self):
+        self.start()
+        self.testing = True
+        self.targets = np.array(
+            [[0.25, 0.25], [0.75, 0.75], [0.25, 0.75], [0.75, 0.25], [0.5, 0.5]]
+        ) + np.random.default_rng().uniform(-0.105, 0.105, (5, 2))
+
     def start(self):
+        self.testing = False
+        self.targets = TARGETS
         self.samples = [] if self.samples is None else None
         self.reset()
         self.candidate = None
@@ -203,7 +217,7 @@ class Aim:
     def compatible(self, size):
         return self.matrix is not None and abs(size[0] / size[1] - self.aspect) < 0.025
 
-    def persist(self, matrix, error, aspect, body, bias):
+    def persist(self, matrix, error, aspect, body, bias, local=()):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
             file = Path(temp) / "aim.npz"
@@ -214,8 +228,16 @@ class Aim:
                 aspect=aspect,
                 body=body if body is not None else [],
                 bias=bias,
+                local=np.asarray(local).reshape(-1, 4),
             )
             file.replace(self.path)
+
+    def adjustment(self, uv):
+        if not len(self.corrections):
+            return self.bias
+        offsets = self.corrections[:, :2] - uv
+        w = np.exp(-np.sum(offsets**2, axis=1) / 0.046)
+        return w @ self.corrections[:, 2:] / max(1.0, w.sum())
 
     def correct(self, xy):
         if self.cursor is None or not self.compatible(self.size):
@@ -223,12 +245,18 @@ class Aim:
         delta = xy / self.size - self.cursor
         if np.linalg.norm(delta) > 0.23:
             return "Large error. Recalibrate P"
-        bias = np.clip(self.bias + 0.55 * delta, -0.14, 0.14)
+        center = self.cursor - self.adjustment(self.cursor)
+        bias = np.clip(self.adjustment(center) + 0.55 * delta, -0.14, 0.14)
+        keep = np.linalg.norm(self.corrections[:, :2] - center, axis=1) > 0.055
+        local = np.vstack([self.corrections[keep][-23:], np.r_[center, bias]])
         try:
-            self.persist(self.matrix, self.error, self.aspect, self.body_matrix, bias)
+            self.persist(
+                self.matrix, self.error, self.aspect, self.body_matrix, bias, local
+            )
         except OSError:
             return "Could not save correction"
         self.bias = bias
+        self.corrections = local
         self.reset()
         return "Aim correction saved"
 
@@ -244,7 +272,8 @@ class Aim:
         extra = np.full(12, np.nan)
         if body is not None and confidence > 0.18:
             extra[:10] = body
-            extra[10:] = screen if screen is not None else raw[:2]
+        if screen is not None:
+            extra[10:] = screen
         full = np.r_[raw, extra]
         self.quality = 0.0
         if self.samples is not None and stamp >= self.skip_until:
@@ -253,10 +282,14 @@ class Aim:
                 self.buffer.popleft()
         if self.compatible(size) and not getattr(self, "direct", False):
             uv = np.r_[raw, 1] @ self.matrix
-            if self.body_matrix is not None and np.isfinite(full).all():
-                fused = np.r_[full, 1] @ self.body_matrix
-                uv, self.quality = blend(uv, fused, confidence)
-            uv += self.bias
+            if self.body_matrix is not None:
+                used = np.any(self.body_matrix[:-1] != 0, axis=1)
+                if np.isfinite(full[used]).all():
+                    fused = np.r_[np.nan_to_num(full), 1] @ self.body_matrix
+                    uv, self.quality = blend(
+                        uv, fused, confidence if used[10:20].any() else 0.8
+                    )
+            uv += self.adjustment(uv)
         else:
             # Direct cursor mode is predictable without a measured screen mapping.
             uv = raw[:2].copy()
@@ -278,6 +311,18 @@ class Aim:
         self.skip_until = self.stamp + 0.18
         self.samples.append(block)
         n = len(self.samples)
+        if self.testing:
+            # Score the actual displayed estimate including smoothing and local corrections.
+            self.errors.append(
+                float(np.linalg.norm((self.cursor - self.targets[n - 1]) * self.size))
+            )
+            if n < len(self.targets):
+                self.reset()
+                return "Next marker"
+            self.samples = None
+            self.testing = False
+            self.reset()
+            return f"5 targets   mean {np.mean(self.errors):.1f} px   worst {max(self.errors):.1f} px"
         if n == len(GRID):
             self.candidate = fit([v[:, :10] for v in self.samples])
             if self.candidate is None:
@@ -298,30 +343,49 @@ class Aim:
         if error > 0.055 or max(self.errors) > 0.09:
             return f"Miss {error:.1%} of diagonal. Not saved. P to retry"
         aspect = self.size[0] / self.size[1]
-        groups = [v[np.isfinite(v).all(1)] for v in holds]
         body = None
-        if all(len(g) >= 3 for g in groups):
+        worst = max(self.errors)
+        # Compare eye, arm, physical projection and joint fits independently.
+        # Missing eyes must not invalidate an otherwise useful arm measurement.
+        for extra in (
+            (10, 11, 18, 19),
+            tuple(range(12, 18)),
+            (20, 21),
+            tuple(range(10, 20)),
+            tuple(range(10, 22)),
+        ):
+            ids = list(range(10)) + list(extra)
+            groups = [g[:, ids][np.isfinite(g[:, ids]).all(1)] for g in holds]
+            if min(map(len, groups)) < 3:
+                continue
             choice = fit(groups[: len(GRID)])
-            if choice is not None:
-                misses = []
-                for g, t, conf in zip(
-                    groups[len(GRID) :], CHECKS, self.weights[len(GRID) :]
-                ):
-                    x = np.r_[np.median(g, 0), 1]
-                    estimate, _ = blend(
-                        np.r_[x[:10], 1] @ self.candidate, x @ choice, conf
-                    )
-                    misses.append(
-                        np.linalg.norm((estimate - t) * self.size)
-                        / np.linalg.norm(self.size)
-                    )
-                if np.mean(misses) + 0.001 < error and max(misses) <= max(self.errors):
-                    body = choice
-                    error = float(np.mean(misses))
+            if choice is None or not np.any(choice[10:-1]):
+                continue
+            mapped = np.zeros((23, 2))
+            mapped[ids + [22]] = choice
+            misses = []
+            for g, t, conf in zip(
+                groups[len(GRID) :], CHECKS, self.weights[len(GRID) :]
+            ):
+                x = np.r_[np.median(g, 0), 1]
+                estimate, _ = blend(
+                    np.r_[x[:10], 1] @ self.candidate,
+                    x @ choice,
+                    conf if mapped[10:20].any() else 0.8,
+                )
+                misses.append(
+                    np.linalg.norm((estimate - t) * self.size)
+                    / np.linalg.norm(self.size)
+                )
+            if np.mean(misses) + 0.001 < error and max(misses) <= worst:
+                body = mapped
+                error = float(np.mean(misses))
+                worst = max(misses)
         try:
             self.persist(self.candidate, error, aspect, body, np.zeros(2))
         except OSError:
             return "Could not save aim profile"
+        self.corrections = np.empty((0, 4))
         self.matrix = self.candidate
         self.body_matrix = body
         self.bias = np.zeros(2)

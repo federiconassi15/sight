@@ -14,6 +14,7 @@ CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
 EXTRA = {
     "coco": (384, 384),
     "sface": (112, 112),
+    "clip": (256, 256),
     "descriptor": (224, 224),
     "depth16": (196, 294),
 }
@@ -169,7 +170,8 @@ class Engine:
         src = self.host[self.input]
         if array.shape != src.shape:
             raise ValueError(f"{array.shape} vs {src.shape}")
-        np.copyto(src, array, casting="same_kind")
+        if src is not array:
+            np.copyto(src, array, casting="same_kind")
         copy = self.cuda.cudaMemcpyAsync
         if self.input not in self.shared:
             check(
@@ -257,13 +259,18 @@ def build(key, path):
     os.replace(tmp, dst)
 
 
-def letterbox(frame, size):
+def letterbox(frame, size, destination=None):
     h, w = frame.shape[:2]
     gain = size / max(h, w)
     rw, rh = max(1, round(w * gain)), max(1, round(h * gain))
     x, y = (size - rw) // 2, (size - rh) // 2
     im = np.full((size, size, 3), 114, np.uint8)
     im[y : y + rh, x : x + rw] = cv.resize(frame, (rw, rh))
+    if destination is not None:
+        np.multiply(
+            im[:, :, ::-1].transpose(2, 0, 1), np.float32(1 / 255), out=destination[0]
+        )
+        return destination, gain, x, y
     return cv.dnn.blobFromImage(im, 1 / 255, swapRB=True), gain, x, y
 
 
@@ -293,7 +300,8 @@ def object_predictor(args):
         if size not in models:
             models.clear()
             models[size] = Engine(f"objects-{size}")
-        blob, gain, x, y = letterbox(frame, size)
+        engine = models[size]
+        blob, gain, x, y = letterbox(frame, size, engine.host[engine.input])
         boxes, confidence, classes = models[size].run(blob)
         return decode_objects(
             boxes, confidence, classes, names, frame.shape, gain, x, y, args.conf

@@ -53,8 +53,8 @@ def negotiate(cap, fps):
         )
 
     choices = []
-    for width, height in [(1280, 720), (960, 540), (640, 480)]:
-        for rate in dict.fromkeys([fps, 60, 30]):
+    for width, height in [(1280, 720), (960, 540), (848, 480), (640, 480), (640, 360)]:
+        for rate in dict.fromkeys([fps, 60, 90, 120, 30]):
             actual, w, h = mode(width, height, rate)
             if actual >= fps and w >= 640:
                 return
@@ -117,6 +117,16 @@ class Camera(threading.Thread):
                     or self.source.isdigit()
                     or self.source.startswith("/dev/")
                     else {}
+                )
+                print(
+                    "Actual capture mode",
+                    int(cap.get(cv.CAP_PROP_FRAME_WIDTH)),
+                    "x",
+                    int(cap.get(cv.CAP_PROP_FRAME_HEIGHT)),
+                    "requested",
+                    self.fps,
+                    "FPS",
+                    flush=True,
                 )
                 start = monotonic()
                 count = 0

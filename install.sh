@@ -34,6 +34,7 @@ PY
 .venv/bin/python extras.py
 .venv/bin/python -m pip install --only-binary=:all: ai-edge-litert==2.5.0 || echo 'Gesture classifier unavailable, keeping landmark geometry'
 .venv/bin/python -m pip install --only-binary=:all: rapidocr-onnxruntime==1.4.4 || echo 'Neural OCR unavailable, keeping Tesseract'
+.venv/bin/python -m pip install --only-binary=:all: 'tokenizers==0.22.2' || echo 'Visual brand suggestions unavailable'
 .venv/bin/python -m pip install --only-binary=:all: zxing-cpp || echo 'Barcode scanning unavailable'
 bash gpu.sh
 if command -v ollama >/dev/null && ollama list >/dev/null 2>&1; then

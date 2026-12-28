@@ -46,6 +46,9 @@ def segment(frame, box):
 
 @lru_cache(maxsize=1)
 def reader():
+    import onnxruntime as ort
+
+    ort.disable_telemetry_events()
     from rapidocr_onnxruntime import RapidOCR
 
     return RapidOCR(
@@ -281,6 +284,11 @@ class Scene:
                 o.velocity = dy / max(0.01, stamp - o.seen)
                 if np.hypot(dx, dy) > 12 and not o.held and o.event != "moved":
                     self.log(o, "moved")
+                if (
+                    overlap(box, o.box) < 0.75
+                    or stamp - getattr(o, "scanned", -1) > 0.65
+                ):
+                    o.mask = None
                 o.box, o.seen = box, stamp
             else:
                 self.serial += 1

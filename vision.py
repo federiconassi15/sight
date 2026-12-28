@@ -78,7 +78,12 @@ def fused(bits, q, label):
     # An open thumb can lie beside the index finger rather than splay out.
     if (
         all(out[1:])
-        and spread > 0.38
+        and (
+            spread > 0.38
+            or spread > 0.30
+            and angles[0] > 151
+            and distance(q[4], q[17]) > 1.10 * palm
+        )
         and distance(q[0], q[4]) > 1.16 * palm
         and angles[0] > 125
     ):
@@ -106,6 +111,23 @@ class HandFrames(list):
         self.confidence = []
         self.counts = []
         self.motion = []
+        self.hidden = []
+
+
+def distinct(poses):
+    kept = []
+    for p, s in sorted(poses, key=lambda v: -np.mean(v[1])):
+        if not np.isfinite(p).all() or not np.isfinite(s).all():
+            continue
+        span = max(8, distance(p[9], p[0]))
+        if any(
+            distance(p[0], q[0]) < 0.28 * span
+            and np.median(np.linalg.norm(p - q, axis=1)) < 0.24 * span
+            for q, _ in kept
+        ):
+            continue
+        kept.append((p, s))
+    return kept
 
 
 class HandPipeline:
@@ -117,8 +139,9 @@ class HandPipeline:
         self.disabled = False
 
     def __call__(self, frame):
-        poses = list(self.predict(frame))
+        poses = distinct(self.predict(frame))
         refinements = []
+        measured = [s for _, s in poses]
         for index, (p, s) in enumerate(poses):
             xyz = None
             label = (0, 0.0)
@@ -131,17 +154,14 @@ class HandPipeline:
                     xyz = self.model(frame, p)
                     label = self.model.label
                     if xyz is not None and self.model.confidence > 0.85:
-                        delta = self.model.refined - p
-                        close = np.linalg.norm(delta, axis=1) < 0.32 * distance(
-                            p[0], p[9]
+                        poses[index] = digits.reconcile(
+                            p, s, self.model.refined, self.model.confidence
                         )
-                        weight = close * np.clip(0.65 - s, 0, 0.44)
-                        poses[index] = (p + weight[:, None] * delta, s)
                 except Exception as exc:  # noqa: BLE001 - keep basic tracking if optional model fails
                     print("3D hands unavailable:", exc, flush=True)
                     self.disabled = True
             refinements.append((xyz, label))
-        return self.tracker.update(poses, refinements)
+        return self.tracker.update(poses, refinements, measured)
 
 
 class Hands:
@@ -150,18 +170,27 @@ class Hands:
         self.serial = 0
         self.profile = None
         self.check = 0
+        self.profile_stamp = None
 
-    def update(self, poses, refinements=None):
+    def update(self, poses, refinements=None, measured=None):
         now = monotonic()
         if now >= self.check:
             self.check = now + 1
-            if digits.PROFILE.exists():
-                try:
+            try:
+                stamp = digits.PROFILE.stat().st_mtime_ns
+                if stamp != self.profile_stamp:
                     v = np.load(digits.PROFILE)
-                    if v.shape == (5, 5) and np.isfinite(v).all():
+                    if (
+                        v.shape == (5, 5)
+                        and np.isfinite(v).all()
+                        and (v[:, :4] > 0).all()
+                        and v[0, 4] > 0
+                    ):
                         self.profile = v
-                except (ValueError, OSError):
-                    pass
+                        self.profile_stamp = stamp
+            except (ValueError, OSError):
+                self.profile = None
+                self.profile_stamp = None
         result = HandFrames()
         matches = digits.associate(poses, self.tracks, now)
         self.tracks = [track for track in self.tracks if now - track.stamp < 0.32]
@@ -173,24 +202,42 @@ class Hands:
                 self.serial += 1
                 track = digits.Track(self.serial, p.copy(), now)
                 self.tracks.append(track)
-            p, s, hidden = track.update(p, s, now)
+            p, s, hidden = track.update(
+                p, s, now, measured[i] if measured is not None else None
+            )
+            result.hidden.append(hidden)
             history = track.history
-            bits = fingers(p) if min(s[[0, 4, 8, 12, 16, 20]]) > 0.20 else None
+            bits = fingers(p) if s.min() > 0.28 else None
             confidence = np.clip(s[1:].reshape(5, 4).mean(1), 0, 1)
-            confidence[hidden[1:].reshape(5, 4).any(1)] *= 0.4
+            occluded = hidden[1:].reshape(5, 4).any(1)
+            confidence[occluded] *= 0.4
+            supported = np.zeros(5, bool)
             count = None
             if refinements:
                 xyz, label = refinements[i]
-                if xyz is not None:
+                if xyz is not None and np.isfinite(xyz).all():
                     prob, valid = digits.scores(xyz, self.profile)
-                    if valid[1]:
+                    supported = valid & (abs(prob - 0.5) > 0.40)
+                    if measured is None:
+                        supported[:] = False
+                    else:
+                        supported &= ~(
+                            (measured[i][1:] <= 0.28) & (s[1:] < 0.34)
+                        ).reshape(5, 4).any(1)
+                        # Avoid persisting a guessed state forever after a lost digit.
+                        lost = (now - track.last_valid[1:]).reshape(5, 4).max(1) > 0.105
+                        if np.any(lost & occluded & ~supported):
+                            bits = None
+                    if valid[1] and np.linalg.norm(xyz[8] - xyz[5]) > 1e-5:
                         result.world[len(result)] = xyz
                     count = int((prob > 0.5).sum()) if valid.all() else None
                     confidence *= np.where(valid, 0.55 + 0.45 * abs(2 * prob - 1), 0.2)
                     if bits is not None:
                         vote = list(fused(bits, xyz, label))
                         for j in range(5):
-                            if not valid[j]:
+                            if occluded[j] and supported[j] and j != 0:
+                                vote[j] = bool(prob[j] > 0.5)
+                            elif not valid[j]:
                                 vote[j] = bits[j]
                             elif (
                                 confidence[j] > 0.4
@@ -201,11 +248,13 @@ class Hands:
                         bits = tuple(vote)
             if bits is not None and history and history[-1] is not None:
                 bits = tuple(
-                    history[-1][j] if confidence[j] < 0.24 else v
+                    history[-1][j] if confidence[j] < 0.24 and not supported[j] else v
                     for j, v in enumerate(bits)
                 )
                 if sum(a != b for a, b in zip(bits, history[-1])) >= 2:
                     history.clear()
+            if (not history or history[-1] is None) and np.any(occluded & ~supported):
+                bits = None
             history.append(bits)
             if bits is not None and len(history) == 3 and None not in history:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
@@ -271,6 +320,8 @@ def load(kind, args):
             return predict
         return HandPipeline(predict, True)
     import onnxruntime as ort
+
+    ort.disable_telemetry_events()
     from rtmlib import Hand, Wholebody
 
     # Avoid four independent pools each spinning on every Jetson CPU core.
