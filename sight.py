@@ -218,7 +218,7 @@ def main(args):
                         ):
                             w.submit((stamp, frame))
                             well &= (
-                                w.finished > max(0, now - 10)
+                                w.finished > max(0, now - 30)
                                 and "ERROR" not in w.latest[2]
                             )
                             ts, items, state = w.latest
