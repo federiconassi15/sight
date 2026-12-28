@@ -74,11 +74,23 @@ Optional setup before P
 
 ## Update
 
-Click **Update** in the side panel and click it again within four seconds. The first run may download new models and spend several minutes per additional TensorRT engine. Leave the launching terminal open. If your version predates the button, close Sight and run `cd ~/Downloads/sight && git pull --ff-only && bash update.sh --gpu`. This checks for a clean tracked main checkout and the expected origin, fast-forwards and relaunches through update.sh. Check the launching terminal for installation prompts.
+Sight updates itself. `bash run.sh` looks for a newer version for at most four seconds and starts as usual without internet. A new version is downloaded and installed before the window opens. That can take several minutes when a TensorRT engine has to be built, so leave the terminal open.
+
+If a new version crashes, cannot be installed or shows no picture with working networks within three minutes, Sight returns to the last version that worked, starts it and skips the failed one until a newer one exists. A version counts as working after 60 seconds of good pictures. Quitting early or a missing camera says nothing about a version.
+
+Click **Update** in the side panel twice within four seconds to update without waiting for the next start. It has the same way back.
+
+- Nothing is updated when tracked files were edited, another branch is checked out, there are own commits or the origin is a different one. Your changes are never overwritten.
+- After a power cut in the middle of an update the next start completes it.
+- `bash run.sh --no-update` or `SIGHT_UPDATE=0` turns all of this off.
+- Notes are kept in `.git/sight`. Calibration, faces, settings and models are not touched.
+- To install by hand close Sight and run `git pull --ff-only && bash update.sh --gpu`. This also brings versions that predate the button up to date.
 
 ## Performance
 
 45 FPS is a preview target. Press S to compare live camera FPS, preview FPS, worker rates and frame age. A 30 FPS camera can supply at most 30 fresh frames per second. Worker rates include tracking and reuse.
+
+With a GPU, body and objects take turns and start right after the hands are done with a picture, because networks that run together slow each other down (`pace.py`). Sight measures how long each one takes and how busy and warm the device is. The body runs less often while a person is still, objects less often while a hand moves fast or stays on the same spot. LOAD LIMIT appears only when the device is hot or stays overloaded after that. `python loop/speed.py` simulates it.
 
 On Jetson, TensorRT runs the main hand, body and object engines. Optional accelerated models include the palm detector, 3D hand landmarks, segmentation and SFace embedding. The everyday detector uses a 640 pixel engine that is built once during the update. Those can fall back to CPU. YuNet detection, calibration, smoothing, gesture logic and drawing use CPU. Keep the terminal open for engine preparation. For a USB device override use `bash run.sh --camera /dev/video0`. For CPU fallback use `bash run.sh --cpu`.
 

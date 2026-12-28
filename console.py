@@ -643,6 +643,7 @@ class Console:
         self.focus = focus or (self.pin if self.pin in self.scene.visible else None)
         self.args.focus = None
         self.args.focus_every = 0.62 if self.focus or self.aiming else 2.0
+        self.args.focus_every *= getattr(self.args, "stretch", 1)
         if candidates and pos is not None and not self.on_screen:
             # Look closer at the spot the finger reaches, small things are named there.
             reach = 0.09 * size[0]
@@ -753,7 +754,12 @@ class Console:
             arms = getattr(self.args, "arms", (0, []))[1]
             old = self.map[2] if self.map and monotonic() - self.map_time < 1.5 else []
             self.range.start(
-                wait * (2 if self.hot else 1), self.scan, frame, seen, arms, old
+                wait * max(2 if self.hot else 1, getattr(self.args, "stretch", 1)),
+                self.scan,
+                frame,
+                seen,
+                arms,
+                old,
             )
 
     def scan(self, frame, seen, arms, old=()):
@@ -813,7 +819,8 @@ class Console:
             return self.show(view, ["Typing", "Enter saves, Esc cancels"], now)
         self.arm_poses = (
             data.get("body", [])
-            if abs(data.get("body_stamp", now) - data.get("hand_stamp", now)) < 0.125
+            if abs(data.get("body_stamp", now) - data.get("hand_stamp", now))
+            < getattr(self.args, "body_slack", 0.125)
             else []
         )
         if self.lens.active:

@@ -15,13 +15,14 @@ import acceleration as gpu
 import vision
 from console import Console
 from overlay import render, tag
-from runtime import Camera, pressure
+from pace import Pace
+from runtime import Camera, Heartbeat, pressure
 
 KINDS = ("hands", "body", "objects")
 
 
 def cadence(kind, args):
-    """Seconds between starts. Hands get every frame, the rest shares what is left.
+    """Seconds between starts without a GPU. With one, pace.py decides.
 
     Running body and objects without a pause kept a Jetson at its power limit, which
     slowed the hands down as well.
@@ -44,6 +45,7 @@ class Worker(threading.Thread):
     def __init__(self, kind, args):
         super().__init__(daemon=True)
         self.kind, self.args = kind, args
+        self.pace = getattr(args, "pace", None)
         self.pending = queue.Queue(1)
         self.latest = (0, [], "loading")
         self.finished = 0
@@ -68,9 +70,29 @@ class Worker(threading.Thread):
                 timestamp, frame = self.pending.get()
                 if frame is None:
                     return
+                if self.pace:
+                    self.pace.enter(self.kind)
+                    try:
+                        # A newer picture may have come while waiting for the turn.
+                        timestamp, frame = self.pending.get_nowait()
+                    except queue.Empty:
+                        pass
+                    if frame is None:
+                        self.pace.leave(self.kind)
+                        return
                 started = monotonic()
-                result = predict(frame)
+                done = None
+                try:
+                    result = predict(frame)
+                    done = timestamp
+                finally:
+                    if self.pace:
+                        self.pace.leave(self.kind, done)
                 self.finished = monotonic()
+                if self.pace and self.kind == "hands":
+                    self.pace.see_hands(result, timestamp)
+                if self.pace and self.kind == "body":
+                    self.pace.see_body(result, timestamp)
                 if self.kind == "body":
                     self.args.arms = (timestamp, vision.forearms(result))
                     self.args.heads = (timestamp, vision.heads(result))
@@ -100,6 +122,8 @@ class Worker(threading.Thread):
                         0.8 * getattr(self.args, "hand_latency", elapsed)
                         + 0.2 * elapsed
                     )
+                if self.pace and self.kind != "hands":
+                    continue
                 interval = cadence(self.kind, self.args)
                 if not result:
                     interval = max(interval, 0.05)
@@ -133,10 +157,14 @@ def main(args):
         return
     cv.namedWindow("Sight", cv.WINDOW_NORMAL | cv.WINDOW_KEEPRATIO)
     cv.resizeWindow("Sight", 1120, 630)
+    # Networks on separate CPU cores need no turns.
+    args.pace = Pace(args) if gpu.use_gpu(args) else None
     workers = [Worker(k, args) for k in KINDS]
     for worker in workers:
         worker.start()
     ui = Console(args)
+    ui.message = os.environ.get("SIGHT_NOTE", "")
+    beat = Heartbeat()
     camera = Camera(args.camera, args.fps)
     camera.lens = ui.lens
     camera.start()
@@ -152,7 +180,9 @@ def main(args):
         while True:
             now = monotonic()
             latest = camera.latest
-            if now >= next_pressure:
+            if args.pace:
+                args.hot = ui.hot = args.pace.adjust(now)
+            elif now >= next_pressure:
                 args.hot = ui.hot = pressure()
                 next_pressure = now + 2
             if latest is not None and now - latest[0] < 1:
@@ -178,6 +208,7 @@ def main(args):
                         else "Camera starting"
                     ]
                     object_stamp = stamp
+                    well = True
                     for i, w in enumerate(workers):
                         ts = 0
                         if (
@@ -186,6 +217,10 @@ def main(args):
                             and not ui.lens.active
                         ):
                             w.submit((stamp, frame))
+                            well &= (
+                                w.finished > max(0, now - 10)
+                                and "ERROR" not in w.latest[2]
+                            )
                             ts, items, state = w.latest
                             if not ui.flags[i]:
                                 state = "off"
@@ -235,6 +270,7 @@ def main(args):
                         frame, data, "   ".join(status), fps, object_stamp, now
                     )
                     cv.imshow("Sight", im)
+                    beat(b"+" if well else b".", now)
                     if now >= ui.next_layout:
                         ui.locate(
                             cv.getWindowImageRect("Sight"), frame.shape[1::-1], now
@@ -251,6 +287,8 @@ def main(args):
                     scale=0.9,
                 )
                 cv.imshow("Sight", im)
+            if waiting:
+                beat(b"c", now)
             if ui.update.result:
                 _, ui.message = ui.update.result
                 ui.update.result = None
@@ -282,6 +320,7 @@ def main(args):
                 if w.active != enabled:
                     w.latest = (0, [], "resuming")
                 w.active = enabled
+        beat(b"r" if restart else b"q")
     finally:
         for job in (
             ui.identity,
@@ -299,7 +338,7 @@ def main(args):
             w.submit((0, None))
         for w in workers:
             w.join()
-    if restart:
+    if restart and beat.fd is None:  # Otherwise starter.py does it and can go back.
         os.execvp(
             "bash",
             [
@@ -329,6 +368,11 @@ if __name__ == "__main__":
     parser.add_argument("--weights", default="yoloe-26s-seg-pf.pt")
     parser.add_argument(
         "--fps", type=int, default=45, choices=range(1, 121), metavar="1-120"
+    )
+    parser.add_argument(
+        "--no-update",
+        action="store_true",
+        help="Start without looking for a newer version. Same as SIGHT_UPDATE=0",
     )
     # Accept legacy launch arguments on the first in-place upgrade.
     parser.add_argument("--px-cm", help=argparse.SUPPRESS)

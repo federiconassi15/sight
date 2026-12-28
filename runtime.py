@@ -1,5 +1,6 @@
 """Single-flight background operations and camera capture."""
 
+import os
 import subprocess
 import threading
 import traceback
@@ -170,7 +171,41 @@ def pressure():
     return False
 
 
+class Heartbeat:
+    """Tell starter.py once a second whether pictures and networks work."""
+
+    def __init__(self):
+        self.fd = None
+        self.next = 0
+        try:
+            fd = int(os.environ["SIGHT_BEAT_FD"])
+            os.set_inheritable(fd, False)
+            os.set_blocking(fd, False)
+            self.fd = fd
+        except (KeyError, ValueError, OSError):
+            pass
+
+    def __call__(self, state, now=None):
+        """+ for working networks, . for a picture without them, c for no camera.
+
+        Sent once a second. At the end q for quit or r for restart with an update.
+        """
+        if self.fd is None or now is not None and now < self.next:
+            return
+        self.next = (now or 0) + 1
+        try:
+            os.write(self.fd, state)
+        except OSError:
+            pass  # starter.py is gone or busy.
+
+
 def pull():
+    if "SIGHT_BEAT_FD" in os.environ:
+        # starter.py installs it after this window has closed.
+        from starter import look
+
+        return look()
+
     def git(*args):
         return subprocess.check_output(
             ["git", *args], stderr=subprocess.STDOUT, timeout=60, text=True
