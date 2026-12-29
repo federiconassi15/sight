@@ -25,6 +25,17 @@ When ideas run out, stop and report the real score.
 | same, way of aiming learned over 10 gestures | eye .88 / .08, finger .68 / .19, seed 103 | - |
 | whole arm helps the finger aim (`LEVER`) | eye .85 / .11, finger .72 / .16, seed 106 | about 0.09 |
 
+Real photos of other people pointing, 63 pictures, half of them for the final check only
+(streets, crowds, food, animals, far harder than a desk). Right / wrong of all pictures:
+
+| Version | Practice half (32) | Untouched half (31) | Named with the target taken out |
+|---|---|---|---|
+| arm poses and distances only | 4 / 1 | 4 / 2 | 4 |
+| picture line proposes, distances veto (`depth.glance`) | 7 / 1 | 9 / 1 | 4 |
+
+On the own frames 95 of 102 after 78. The hand is not found in 11 to 13 of them, which is
+now the largest loss.
+
 Averaging the maps of the still camera (`depth.Room`), real frames: near target 53 of 53
 after voting (52 before), hand distance spread 0.135 to 0.068 m.
 
@@ -61,7 +72,13 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 - The simulated finger pointers line up shoulder, tip and target exactly, which favors
   `LEVER`. It is kept at half for that reason.
 
+- More simulated training made a choosing network better in the simulator (0.81 to 0.83) and
+  worse on real frames (55 of 102 after 78). A change has to win on real photos.
+- Poses mirrored toward the camera did not help on real photos.
+
 ## Next
+
+0. Find small, far and partly hidden hands, the largest loss on real photos.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).

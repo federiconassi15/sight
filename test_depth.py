@@ -14,6 +14,8 @@ import depth
 import digits
 import geometry
 import hand3d
+import pointing
+import posture
 import vision
 from console import Console
 from extras import World
@@ -389,6 +391,55 @@ class HandTests(unittest.TestCase):
         ray, straight = net(raw, 0.99, 0.9, world)
         self.assertAlmostEqual(np.linalg.norm(ray), 1.0, places=5)
         self.assertEqual(straight.shape, (4,))
+
+
+class GlanceTests(unittest.TestCase):
+    """The line in the picture proposes, distances rule out."""
+
+    SIZE = np.array([960, 720])
+
+    def poses(self, tip, ray):
+        rng = np.random.default_rng(0)
+        rays = np.asarray(ray, float) + rng.normal(0, 0.05, (posture.COUNT, 3))
+        rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+        tips = np.tile(np.asarray(tip, float), (posture.COUNT, 1))
+        return tips, rays, np.full(posture.COUNT, 1 / posture.COUNT)
+
+    def look(self, away, ray=(1, 0, 0)):
+        items = [
+            Item(0, (640, 320, 720, 400), "cup", 0.9, 0),
+            Item(1, (440, 60, 520, 140), "book", 0.9, 0),
+        ]
+        focal, middle = geometry.intrinsics(self.SIZE, None)
+        end = np.array([420.0, 360.0])
+        tip = np.r_[(end - middle) / focal, 1]
+        lines = [(np.array([340.0, 360.0]), end, 1.0)]
+        return depth.glance(items, away, lines, *self.poses(tip, ray), self.SIZE)
+
+    def test_the_object_on_the_line_wins(self):
+        got = self.look([1.0, 1.0])
+        self.assertGreater(got[0], 0.8)
+        self.assertLess(got[1], 0.05)
+
+    def test_a_flat_finger_never_means_something_far_behind(self):
+        near, far = self.look([1.0, 1.0])[0], self.look([5.0, 1.0])[0]
+        self.assertGreater(near, 3 * far)
+        self.assertLess(far, 0.02)
+
+    def test_a_finger_into_the_room_reaches_it(self):
+        self.assertGreater(self.look([5.0, 1.0], (0.2, 0, 1))[0], depth.SURE)
+
+    def test_nothing_to_choose_from(self):
+        poses = self.poses((0, 0, 1), (1, 0, 0))
+        self.assertEqual(len(depth.glance([], [], [], *poses, self.SIZE)), 0)
+
+    def test_own_clothes_are_no_target(self):
+        arm = (None, None, 1.0, np.array([400.0, 300.0]), 200.0)
+        belt = Item(0, (380, 480, 480, 510), "belt", 0.9, 0)
+        self.assertTrue(pointing.worn(belt, arm))
+        self.assertFalse(pointing.worn(Item(0, belt.box, "cup", 0.9, 0), arm))
+        away = Item(0, (900, 480, 950, 510), "belt", 0.9, 0)
+        self.assertFalse(pointing.worn(away, arm))
 
 
 if __name__ == "__main__":

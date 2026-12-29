@@ -101,6 +101,17 @@ def poses(arm, limb, tip, ray, size, lens=None, share=None):
     return d, aim, weight / weight.sum()
 
 
+def lines(arm, knuckle, tip, share=None):
+    """Lines in the picture that end at the fingertip, with their shares."""
+    share = BY_EYE if share is None else share
+    eye = arm[6] if len(arm) > 6 else None
+    rest = [np.asarray(knuckle, float), np.asarray(arm[3], float)]
+    if eye is None:
+        share = 0
+    found = [(v, tip, (1 - share) / 2) for v in rest]
+    return found + ([(np.asarray(eye, float), tip, share)] if share else [])
+
+
 def likeliest(weights, count=120):
     """The few poses that matter, enough to find the exact spot quickly."""
     top = np.argpartition(-weights, count)[:count]

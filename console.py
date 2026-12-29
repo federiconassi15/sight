@@ -738,6 +738,7 @@ class Console:
                 o
                 for o in objects
                 if not any(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17))
+                and not (limb and pt.worn(o, limb[1]))
             ]
             fits = None
             if guess:
@@ -745,7 +746,11 @@ class Console:
                 chances, explains = depth.fit(
                     ahead, away, tips, rays, weights, size, self.lens.params
                 )
-                fits = {o.id: v for o, v in zip(ahead, chances)}
+                lines = posture.lines(limb[1], p[5], p[8], self.style.share)
+                flat = depth.glance(
+                    ahead, away, lines, tips, rays, weights, size, self.lens.params
+                )
+                fits = {o.id: (v, w) for o, v, w in zip(ahead, chances, flat)}
             focus, pos = self.reacher.update(stamp, ahead, spots, size, shares, fits)
             if guess:
                 best = max(self.reacher.votes, key=self.reacher.votes.get, default=None)

@@ -365,6 +365,72 @@ WITHIN = 0.4  # Part of the target's own size that people spread their aim over.
 NOTHING = 30.0  # Degrees. Larger makes naming an object more likely.
 
 
+def glance(objects, away, lines, tips, rays, weights, size, lens=None):
+    """Probability of each object from the lines in the picture.
+
+    Lines are (start, end, share) in pixels, end being the fingertip. The picture shows
+    them exactly, so it proposes, while distances only rule out what cannot be: a finger
+    that lies flat never means something meters behind it.
+    """
+    if not objects or not lines:
+        return np.zeros(len(objects))
+    tip = np.asarray(lines[0][1], float)
+    x, y, r, b = np.array([o.box for o in objects], float).T
+    t = np.linspace(0, 1, 9)[:, None]
+    edge = (
+        np.concatenate(
+            [
+                np.stack([x + t * (r - x), y + 0 * t], 2),
+                np.stack([x + t * (r - x), b + 0 * t], 2),
+                np.stack([x + 0 * t, y + t * (b - y)], 2),
+                np.stack([r + 0 * t, y + t * (b - y)], 2),
+            ]
+        )
+        - tip
+    )
+    middle = np.c_[(x + r) / 2, (y + b) / 2] - tip
+    inside = (x <= tip[0]) & (tip[0] <= r) & (y <= tip[1]) & (tip[1] <= b)
+    gap = np.where(inside, 0, np.linalg.norm(edge, axis=2).min(0)) / size[0]
+    main = np.arctan2(middle[:, 1], middle[:, 0])
+    # How wide each object looks from the fingertip, in degrees around its middle.
+    turn = np.degrees(np.angle(np.exp(1j * (np.arctan2(*edge.T[::-1]).T - main))))
+    low, high = np.minimum(turn.min(0), -1), np.maximum(turn.max(0), 1)
+    low, high = np.where(inside, -60, low), np.where(inside, 60, high)
+    score = np.zeros(len(objects))
+    for start, _, share in lines:
+        line = tip - start
+        off = np.degrees(np.angle(np.exp(1j * (np.arctan2(line[1], line[0]) - main))))
+        near = 1 / (1 + np.exp((low - off) / BLUR)) - 1 / (
+            1 + np.exp((high - off) / BLUR)
+        )
+        score += share * np.maximum(near, 0) / (high - low)
+    score *= np.exp(-gap / NEXT)
+    # Slope of the poses and of the way to each object, away from the camera.
+    focal, center = geometry.intrinsics(size, lens)
+    z = np.asarray(away, float)[:, None] * np.exp(LOOSE * _far[: len(rays)])
+    spot = (np.c_[(x + r) / 2, (y + b) / 2] - center) / focal
+    way = z[..., None] * np.c_[spot, np.ones(len(spot))][:, None] - tips
+    way /= np.maximum(np.linalg.norm(way, axis=2, keepdims=True), 1e-6)
+    sight = tips / np.linalg.norm(tips, axis=1, keepdims=True)
+    have, need = (rays * sight).sum(1), (way * sight).sum(2)
+    # Which way it tilts is often mistaken, how much is not. Small differences are
+    # measuring errors, while a flat finger and a thing meters behind it never fit.
+    same = np.exp(-0.5 * ((have - need) / SLOPE) ** 4)
+    size_only = np.exp(-0.5 * ((np.abs(have) - np.abs(need)) / SLOPE) ** 4)
+    score *= (0.5 * same + 0.5 * size_only) @ weights
+    return score / (score.sum() + EMPTY)
+
+
+BLUR = 6.0  # Degrees by which a line in the picture may miss an object.
+NEXT = 0.35  # Things further along the line are less likely, as a share of the width.
+LOOSE = 0.15  # Relative error between the distances of finger and object.
+SLOPE = 0.4  # Error of the slope of a pose.
+EMPTY = 0.002  # Larger makes naming an object less likely.
+FULL = 0.4  # Share of the poses in view from which the picture counts fully.
+LEAST = 0.3  # What the picture counts when no pose stays in view.
+PICTURE = 0.75  # Share of the picture lines in the final choice.
+
+
 def center(spots, weights):
     """Weighted median of landing pixels."""
     result = np.empty(2)
@@ -376,7 +442,7 @@ def center(spots, weights):
 
 
 SNAP = 0.05  # Snap distance as a share of the picture width.
-LARGE = 0.2  # Anything filling more of the picture is background, not a target.
+LARGE = 0.45  # Anything filling more of the picture is background, not a target.
 
 
 class Sight3D:
@@ -414,8 +480,12 @@ class Sight3D:
         shares = nearness(objects, good, size) @ weights
         if fits is not None:
             # Two views of the same poses: what they aim at and where they land.
-            chances = np.array([fits[o.id] for o in objects])
-            shares = MIX * chances + (1 - MIX) * shares
+            chances = np.array([fits[o.id] for o in objects]).reshape(-1, 2)
+            shares = MIX * chances[:, 0] + (1 - MIX) * shares
+            # The picture counts less when most poses lead out of the view.
+            inview = min(1.0, landed.mean() / FULL)
+            trust = PICTURE * (LEAST + (1 - LEAST) * inview)
+            shares = (1 - trust) * shares + trust * chances[:, 1]
         fresh = {o.id: v for o, v in zip(objects, shares)}
         self.votes = {
             k: keep * self.votes.get(k, 0) + (1 - keep) * v for k, v in fresh.items()
@@ -439,7 +509,7 @@ class Sight3D:
 HITS = 0.4  # Share of plausible directions that must reach a surface.
 AWAY = 0.35  # Likelihood of a direction that reaches nothing in view.
 MIX = 0.5  # Trust in the aim compared with the landing spot.
-SURE = 0.27  # Probability from which an object is named.
+SURE = 0.3  # Probability from which an object is named.
 CHOOSE = 0.2  # Evidence needed to name an object rather than show only the spot.
 
 

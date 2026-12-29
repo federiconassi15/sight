@@ -77,6 +77,27 @@ def area(box):
     return (r - x) * (b - y)
 
 
+# The last word of things people wear.
+WORN = (
+    "apron belt beanie blouse boot bracelet buckle button cap cape cardigan coat collar "
+    "dress earring glasses glove goggles hat headscarf helmet hoodie jacket jeans jumpsuit "
+    "mask miniskirt necklace overcoat pant pants pantyhose pocket raincoat ring robe "
+    "sandal scarf shirt shoe shoes shorts skirt sleeve sneaker sock suit sunglasses "
+    "sweater sweatshirt t-shirt tie uniform vest watch wetsuit wig zipper"
+)
+
+
+def worn(o, arm):
+    """Whether something is part of the clothes of the person who points."""
+    shoulder, trunk = arm[3], arm[4]
+    if o.label.lower().split()[-1] not in WORN.split() or shoulder is None or not trunk:
+        return False
+    x, y, r, b = o.box
+    return np.linalg.norm([(x + r) / 2 - shoulder[0], (y + b) / 2 - shoulder[1]]) < (
+        1.6 * trunk
+    )
+
+
 def eligible(o, size):
     if o.label.lower() in IGNORE or o.name == "unidentified":
         return False
