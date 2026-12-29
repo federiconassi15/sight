@@ -54,7 +54,7 @@ def right(thing, truth, crowds):
     return None if sum(x < p < r and y < q < b for p, q in centers) > 1 else False
 
 
-def fit(pictures, limit=0.2):
+def fit(pictures, limit=0.28):
     """pictures: rows as evidence.group takes them, true (box, class) pairs, crowds."""
     result = {"limit": limit}
     for more in range(3):

@@ -329,6 +329,29 @@ def looks_same(before, after, box):
     return float(np.mean(cv.absdiff(old, new))) < 9
 
 
+def shrink(frame):
+    h, w = frame.shape[:2]
+    return cv.resize(
+        frame, (max(1, w // 4), max(1, h // 4)), interpolation=cv.INTER_AREA
+    )
+
+
+class Change:
+    """How much the picture changed inside any box since an earlier one."""
+
+    def __init__(self, before, after):
+        change = cv.absdiff(before, after)
+        self.sums = cv.integral(cv.transform(change, np.full((1, 3), 1 / 3)))
+
+    def __call__(self, box):
+        h, w = self.sums.shape
+        x, y = min(w - 2, int(box[0]) // 4), min(h - 2, int(box[1]) // 4)
+        r, b = min(w - 1, -(-int(box[2]) // 4)), min(h - 1, -(-int(box[3]) // 4))
+        r, b = max(x + 1, r), max(y + 1, b)
+        s = self.sums.item
+        return (s(b, r) - s(y, r) - s(b, x) + s(y, x)) / ((r - x) * (b - y))
+
+
 class Objects:
     def __init__(self, predict, args, names=None):
         self.looks = {}  # The last careful look at each part of the picture.
@@ -450,7 +473,7 @@ class Objects:
     def joined(self, frame, focus, sweep):
         """Every look of the last seconds weighed together, see evidence.py."""
         h, w = frame.shape[:2]
-        now = monotonic()
+        now, small = monotonic(), shrink(frame)
         rows = [
             (box, word, score, evidence.FAST, everyday)
             for box, word, score, everyday in self.predict.look(frame)
@@ -471,7 +494,7 @@ class Objects:
                 )
             ]
             kind = evidence.PART if spot else evidence.WHOLE
-            self.looks[spot] = (now, frame, crop, kind, found)
+            self.looks[spot] = (now, small, crop, kind, found)
             now = monotonic()
             took = now - took
             self.sweep = now + 0.7 + 5 * took
@@ -482,19 +505,16 @@ class Objects:
         self.looks = {
             key: look
             for key, look in self.looks.items()
-            if now - look[0] < REMEMBER and look[1].shape == frame.shape
+            if now - look[0] < REMEMBER and look[1].shape == small.shape
         }
 
-        fresh = {}
+        change = {key: Change(look[1], small) for key, look in self.looks.items()}
 
         def holds(key, box):
             """Whether a look saw this box whole and the picture there is the same."""
-            if (key, box) not in fresh:
-                _, before, crop, kind, _ = self.looks[key]
-                fresh[key, box] = (
-                    kind == evidence.WHOLE or not cut(box, crop, frame.shape)
-                ) and (before is frame or looks_same(before, frame, box))
-            return fresh[key, box]
+            _, _, crop, kind, _ = self.looks[key]
+            whole = kind == evidence.WHOLE or not cut(box, crop, frame.shape)
+            return whole and change[key](box) < 9
 
         for key, (_, _, _, kind, found) in self.looks.items():
             rows += [

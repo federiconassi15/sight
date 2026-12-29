@@ -7,6 +7,8 @@ of cluttered rooms, see loop/fit_evidence.py.
 
 import json
 from collections import defaultdict
+from math import exp, log
+from operator import mul
 from pathlib import Path
 
 import numpy as np
@@ -44,8 +46,8 @@ def same(a, b):
 
 
 def logit(p):
-    p = np.clip(p, FLOOR, 1 - FLOOR)
-    return np.log(p / (1 - p))
+    p = min(max(float(p), FLOOR), 1 - FLOOR)
+    return log(p / (1 - p))
 
 
 def overlaps(a, b):
@@ -71,7 +73,8 @@ class Thing:
         self.box, self.word, self.everyday = box, word, everyday
         self.best = np.zeros((3, 2))  # Kind of look, open or everyday detector.
         self.votes = defaultdict(float)
-        self.rival = 0.0
+        self.rival = 0.0  # Best score of another name for this place.
+        self.said = {}  # All words for this place, those of rivals too.
 
 
 def group(rows):
@@ -96,28 +99,31 @@ def group(rows):
         if everyday and not thing.everyday:
             thing.word, thing.everyday = word, True
     for a, i in zip(things, heads):
-        a.rival = max(
-            (b.best.max() for b, j in zip(things, heads) if j != i and near[i, j]),
-            default=0.0,
-        )
+        a.said = dict(a.votes)
+        for b, j in zip(things, heads):
+            if j != i and near[i, j]:
+                a.rival = max(a.rival, b.best.max())
+                for word, score in b.votes.items():
+                    a.said[word] = max(score, a.said.get(word, 0))
     return things
 
 
 def features(thing, seen):
     x, y, r, b = thing.box
+    scores = [thing.best[kind, k] for kind in seen for k in (0, 1)]
     return [
         1,
-        *logit(thing.best[list(seen)].ravel()),
-        logit(thing.best[list(seen), 1].max()),
+        *map(logit, scores),
+        logit(max(scores[1::2])),
         logit(thing.rival),
-        np.log(max(((r - x) * (b - y)) ** 0.5, 10) / 60),
+        log(max(((r - x) * (b - y)) ** 0.5, 10) / 60),
     ]
 
 
 def trust(thing, seen):
     """How likely an everyday name is right, given which looks covered the place."""
     weights = WEIGHTS["".join(str(kind) for kind in seen)]
-    return float(1 / (1 + np.exp(-np.dot(weights, features(thing, seen)))))
+    return 1 / (1 + exp(-sum(map(mul, weights, features(thing, seen)))))
 
 
 def judge(rows, seen, sure=0.36):
@@ -132,7 +138,7 @@ def judge(rows, seen, sure=0.36):
         if thing.word in EVERYDAY:
             # Moved so that the best limit becomes the one the tracker starts at.
             odds = logit(trust(thing, seen(thing.box))) - logit(WEIGHTS["limit"])
-            score = float(1 / (1 + np.exp(-odds - logit(SURE))))
+            score = 1 / (1 + exp(-odds - logit(SURE)))
         else:
             score = best if best >= sure else 0
         if score < KEEP:
@@ -145,5 +151,5 @@ def judge(rows, seen, sure=0.36):
     for score, thing in found:
         if all(overlap(thing.box, row[0]) < 0.55 for row in result):
             result.append((thing.box, thing.word, score))
-    votes = {thing.box: dict(thing.votes) for _, thing in found[::-1]}
+    votes = {thing.box: thing.said for _, thing in found[::-1]}
     return result, votes
