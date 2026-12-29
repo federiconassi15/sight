@@ -215,6 +215,7 @@ class HandPipeline:
         self.palms = None
         self.pause = Backoff()
         self.palm_pause = Backoff()
+        self.read_pause = Backoff()
         self.retry = 0
         self.pair = -10.0
         self.recovered = False
@@ -252,6 +253,8 @@ class HandPipeline:
                     self.model = World(self.accelerated)
                 if self.palms is None:
                     self.palms = Palms(self.accelerated)
+                    second = getattr(self.predict, "model", None)
+                    self.palms.pose = getattr(second, "pose_model", None)
                 fresh = [
                     hand
                     for hand in self.palms.run(frame, self.model, self.arms())
@@ -293,7 +296,9 @@ class HandPipeline:
                     xyz = self.model(frame, p)
                     label = self.model.label
                     extra = (
-                        getattr(self.model, "extra", None) if xyz is not None else None
+                        getattr(self.model, "extra", None)
+                        if xyz is not None
+                        else self.model.picture(frame, p)
                     )
                     if xyz is not None and self.model.confidence > 0.85:
                         poses[index] = digits.reconcile(
@@ -308,7 +313,24 @@ class HandPipeline:
             poses.append((p, s))
             measured.append(s)
             refinements.append((q, label, *extra))
-        return self.tracker.update(poses, refinements, measured, self.arms())
+        return self.tracker.update(
+            poses, [self.read(r) for r in refinements], measured, self.arms()
+        )
+
+    def read(self, refinement):
+        """Replace the kept crop with finger evidence, once per hand and frame."""
+        xyz, label, *rest = refinement
+        extra = rest[0] if rest else None
+        if extra is None or len(extra) < 3:
+            return refinement
+        ray, straight, seen = extra
+        odds = None
+        if seen is not None and not self.read_pause.active:
+            try:
+                odds = self.model.fingers(seen)
+            except Exception as exc:  # noqa: BLE001 - the joints can be counted too
+                self.read_pause.fail("Finger reader", exc)
+        return xyz, label, (ray, straight, odds)
 
 
 class Hands:
@@ -364,9 +386,12 @@ class Hands:
             confidence[occluded] *= 0.4
             supported = np.zeros(5, bool)
             count = None
+            odds = None
             if refinements:
                 xyz, label, *extra = refinements[i]
-                ray, straight = (extra[0] if extra else None) or (None, None)
+                extra = (extra[0] if extra else None) or (None, None)
+                ray, straight = extra[:2]
+                odds = extra[2] if len(extra) > 2 else None
                 if xyz is not None and np.isfinite(xyz).all():
                     xyz = track.smooth(xyz, visible, now)
                     result.behind[-1] = behind(p, xyz)
@@ -429,8 +454,15 @@ class Hands:
             history.append(bits)
             if bits is not None and len(history) == 3 and None not in history:
                 bits = tuple(sum(v) >= 2 for v in zip(*history))
-            lone = single_digit(p, s, result.world.get(len(result)))
-            sign = name_sign(bits, lone)
+            reading = track.read(odds, now)
+            if reading is not None:
+                bits = reading
+                if odds is not None:
+                    straight = 1 / (1 + np.exp(-odds[1:]))
+                sign = gesture(bits)
+            else:
+                lone = single_digit(p, s, result.world.get(len(result)))
+                sign = name_sign(bits, lone)
             stretched = reaching(p, s, arms)
             arm = attach(p, arms)
             # A hand on the hip or with a hidden index finger cannot point.
@@ -441,7 +473,12 @@ class Hands:
             )
             if straight is None and stretched:
                 straight = np.zeros(4)
-            if straight is not None and sign != "Middle finger":
+            if stretched:
+                track.reached = now
+            # The reader is steady by itself. Only a hand seen from its edge at the end
+            # of a stretched arm needs the longer memory for pointing.
+            sure = reading is not None and now - track.reached > 0.6
+            if straight is not None and sign != "Middle finger" and not sure:
                 if stretched:
                     # Fingers held together behind the index finger still point.
                     straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
@@ -449,7 +486,7 @@ class Hands:
                     straight = np.r_[0.0, straight[1:]]
                 if track.points(straight, now):
                     sign = "Pointing"
-                    if bits is not None and stretched:
+                    if bits is not None and (stretched or reading is not None):
                         bits = (bits[0], True, False, False, False)
                 elif sign == "Pointing" and straight[0] < 0.5:
                     sign = gesture(bits)

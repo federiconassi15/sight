@@ -8,6 +8,8 @@ from urllib.request import urlopen
 import cv2 as cv
 import numpy as np
 
+from fingers import view
+
 ROOT = Path.home() / ".cache" / "sight"
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 PALM = "palm_detection_mediapipe_2023feb.onnx"
@@ -194,7 +196,8 @@ class World:
         except (RuntimeError, ImportError, ValueError, OSError) as exc:
             print("Gesture classifier unavailable", exc)
         self.label = (0, 0.0)
-        # Corrected index direction and four finger scores, when available.
+        # Corrected index direction, four finger scores and the crop for the finger
+        # reader, when available.
         self.extra = None
         self.refine = None
         try:
@@ -203,6 +206,13 @@ class World:
             self.refine = Hand3D()
         except (OSError, ValueError, KeyError) as exc:
             print("3D correction unavailable", exc)
+        self.fingers = None
+        try:
+            from fingers import Fingers
+
+            self.fingers = Fingers()
+        except Exception as exc:  # noqa: BLE001 - the joints alone can be counted too
+            print("Finger reader unavailable", exc)
         self.backup = None
         self.retry_after = 0
 
@@ -243,6 +253,11 @@ class World:
             else np.ascontiguousarray(crop[None, :, :, ::-1], dtype=np.float32) / 255
         )
         return tensor, rotation, local, center, scale
+
+    def picture(self, frame, p):
+        """Evidence for the finger reader when only the second model has joints."""
+        data = self.crop(frame, p) if self.fingers is not None else None
+        return data and (None, None, view(data[0]))
 
     def __call__(self, frame, p, initial=False, turn=0.0, zoom=1.0):
         data = self.crop(
@@ -298,7 +313,10 @@ class World:
         if self.refine is not None and not swapped:
             ray, straight = self.refine(raw, conf.item(), side.item(), world)
             ray[:2] = ray[:2] @ rotation
-            self.extra = ray, straight
+            seen = None
+            if self.fingers is not None:
+                seen = view(tensor, (raw, conf.item(), side.item(), world))
+            self.extra = ray, straight, seen
         xyz = world.reshape(-1, 3).copy()
         xyz[:, :2] = xyz[:, :2] @ rotation
         if self.gesture:

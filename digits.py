@@ -62,6 +62,10 @@ def scores(q, profile=None):
 
 
 PALM = np.array([0, 5, 9, 13, 17])
+MEMORY = 0.065  # Seconds over which finger evidence adds up.
+LIMIT = 4.0  # One frame counts no more than this, in log odds.
+CLEAR = 1.3  # Log odds that a finger needs before the reading changes.
+SETTLE = 0.1  # Seconds a change waits for the fingers that are still undecided.
 
 
 def transport(old, new, visible):
@@ -125,6 +129,38 @@ class Track:
     ray: object = None
     straight: object = None
     pointing: float = -1.0
+    reached: float = -1.0
+    evidence: object = None
+    reading: object = None
+    pending: tuple = (None, 0.0)
+
+    def read(self, odds, now):
+        """Fingers that are open, from the log odds of the last few frames.
+
+        A finger changes only on clear evidence. While any finger is in between, the
+        change waits a moment, so opening a hand does not count through 2, 3 and 4.
+        """
+        last, value = self.evidence or (-1, None)
+        dt = now - last
+        if odds is not None:
+            fresh = np.clip(np.asarray(odds, float), -LIMIT, LIMIT)
+            if value is None or not 0 < dt < 0.3:
+                value, self.reading = fresh, None
+            else:
+                value = value + (1 - np.exp(-dt / MEMORY)) * (fresh - value)
+            self.evidence = now, value
+        elif value is None or dt > 0.3:
+            return None
+        clear, open_ = abs(value) > CLEAR, value > 0
+        if self.reading is None:
+            self.reading = tuple(map(bool, open_))
+        # An undecided finger stays as it was.
+        found = tuple(map(bool, np.where(clear, open_, self.reading)))
+        if found != self.pending[0]:
+            self.pending = found, now
+        if clear.all() or now - self.pending[1] > SETTLE:
+            self.reading = found
+        return self.reading
 
     def points(self, straight, now):
         """Steady decision whether only the index finger is stretched out."""

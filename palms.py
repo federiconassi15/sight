@@ -83,6 +83,12 @@ TEMPLATE = np.array(
 )
 
 
+def around(p):
+    """Center and half side of a square with some room around the joints."""
+    low, high = p.min(0), p.max(0)
+    return (low + high) / 2, 0.65 * max(24, *(high - low))
+
+
 def arm_view(arm, shape):
     """Square around the hand expected at the end of a forearm, and a rough palm."""
     wrist, elbow, size = arm[:3]
@@ -112,6 +118,8 @@ VIEWS = [
 ]
 HOLD = 0.35  # Seconds a hand may be carried without readable joints.
 COASTING = 0.5  # Confidence of such joints.
+ALONE = 0.34  # Mean score at which the second joint model needs no confirmation.
+KEPT = 0.27  # The same for a hand it is already following.
 STATE = ("refined", "confidence", "label", "extra")
 
 
@@ -146,6 +154,8 @@ class Palms:
         self.next_tile = 0
         self.turn = 0
         self.next_arm = 0
+        self.loose = []  # Hands that only the second joint model could read.
+        self.pose = None  # Second joint model, called with a frame and boxes.
 
     def detect(self, frame, least=0.55):
         h, w = frame.shape[:2]
@@ -175,6 +185,15 @@ class Palms:
             return p
         return p + move * min(1.5, (now - self.stamp) / gap)
 
+    def second(self, frame, middle, reach, looks=1):
+        """Joints of the second model in a square, centered again for another look."""
+        for _ in range(looks):
+            box = np.r_[middle - reach, middle + reach]
+            points, scores = self.pose(frame, bboxes=[box])
+            p, s = np.asarray(points[0], float), np.clip(scores[0], 0, 1)
+            middle, reach = around(p)
+        return p, s
+
     def coast(self, seed, arm, now, results):
         """Carry a hand along with its palm while the joints are briefly unreadable."""
         for _, (p, _, xyz, label, extra) in reversed(self.good):
@@ -187,6 +206,8 @@ class Palms:
                 continue
             if any(same_hand(moved, old) for old, *_ in results):
                 continue
+            # The old picture is no new evidence about the fingers.
+            extra = extra and (*extra[:2], None)
             results.append((moved, np.full(21, COASTING), xyz, label, extra))
             return
 
@@ -238,7 +259,15 @@ class Palms:
             estimate([guess], False)
             if len(results) == count:
                 # It stopped or turned. Look around where it was last seen.
-                estimate([p], False, views=VIEWS[guess is p : 5])
+                loose = self.pose and any(p is q for q in self.loose)
+                views = VIEWS[:1] if loose else VIEWS
+                estimate([p], False, views=views[guess is p : 5])
+                if len(results) == count and loose:
+                    q, s = self.second(frame, *around(guess))
+                    if s.mean() > KEPT and same_hand(q, guess, 1.0):
+                        s = s * max(1.0, 0.33 / s.mean())
+                        extra = world.picture(frame, q)
+                        results.append((q, s, None, (0, 0.0), extra))
         if (refresh or len(results) < len(tracked)) and len(results) < 2:
             fresh = self.detect(frame)
             self.refreshed = now
@@ -268,8 +297,22 @@ class Palms:
                 seeds = [q + [a, b] for q in self.detect(frame[b:d, a:c], 0.12)]
                 seeds = [q for q in seeds if np.linalg.norm(q[0] - arm[0]) < hand]
                 count = len(results)
-                views = VIEWS if seeds else VIEWS[:2]
-                estimate(seeds[:1] or [rough], True, 0.6, views)
+                views = VIEWS[:3] if self.pose and seeds else VIEWS
+                estimate(seeds[:1] or [rough], True, 0.6, views if seeds else VIEWS[:2])
+                if len(results) == count and self.pose:
+                    # A hand holding something has no visible palm to detect, but the
+                    # second joint model can still place it.
+                    size = 2.2 * np.linalg.norm(rough[2] - rough[0])
+                    p, s = self.second(frame, rough[2], size, 2)
+                    estimate([p], False, views=VIEWS[:1])
+                    if (
+                        len(results) == count
+                        and s.mean() > ALONE
+                        and attach(p, [arm]) is not None
+                        and not any(same_hand(p, old) for old, *_ in results)
+                    ):
+                        extra = world.picture(frame, p)
+                        results.append((p, s, None, (0, 0.0), extra))
                 if len(results) == count and seeds:
                     self.coast(seeds[0], arm, now, results)
                 if len(results) == count:
@@ -297,13 +340,14 @@ class Palms:
                 True,
             )
         for hand in results:
-            if hand[1][0] > COASTING:
+            if hand[1][0] > COASTING and hand[2] is not None:
                 self.good = [g for g in self.good if not same_hand(g[1][0], hand[0])]
                 self.good.append((now, hand))
         self.good = [g for g in self.good if now - g[0] < HOLD]
         self.before = self.stamp, self.last
         self.stamp = now
         self.last = [p for p, *_ in results]
+        self.loose = [p for p, _, xyz, *_ in results if xyz is None]
         return results
 
 
