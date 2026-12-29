@@ -140,6 +140,8 @@ No cherry-picking. These are the current numbers and the marks they still have t
 |:---|:---:|:---:|
 | Right object while pointing, photos of strangers in streets, crowds and kitchens | 29 % (9 of 31) | 95 % |
 | The same in simulated rooms | 73 % | 95 % |
+| Something held up with the other hand, simulated | 87 % | 95 % |
+| A phone on top of the drawers, simulated | 58 % | 95 % |
 | Names something although you point out of the picture, simulated | 11 % | 0 % |
 | Large objects found / named, photos | 97 / 93 % | 95 % |
 | Small objects found / named, photos | 60 / 47 % | 95 % |

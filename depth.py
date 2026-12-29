@@ -94,11 +94,25 @@ def distance(depth, item, size):
     return float(np.median(depth[cells[:, 1], cells[:, 0]]))
 
 
-def clear(depth, joints, size):
+def solid(depth, item, size):
+    """Whether a thing is seen whole, rather than a piece of furniture behind an arm."""
+    h, w = depth.shape
+    x, y, r, b = item.box
+    points = np.stack(
+        np.meshgrid(np.linspace(x, r, 9)[1:-1], np.linspace(y, b, 9)[1:-1])
+    )
+    a, c = np.clip(
+        (points.reshape(2, -1).T * [w, h] / size).astype(int), 0, [w - 1, h - 1]
+    ).T
+    near, far = np.percentile(depth[c, a], [20, 80])
+    return far < 1.35 * near
+
+
+def clear(depth, joints, size, margin=0.35):
     """Remove the pointing hand from the map by filling in what surrounds it."""
     h, w = depth.shape
     scale = np.array([w, h]) / size
-    span = max(1.5, float(np.ptp(joints * scale, axis=0).max()) * 0.35)
+    span = max(1.5, float(np.ptp(joints * scale, axis=0).max()) * margin)
     hull = cv.convexHull(np.float32(joints * scale))
     inside = np.zeros((h, w), np.uint8)
     cv.fillConvexPoly(inside, np.int32(np.rint(hull)), 1)
@@ -170,6 +184,18 @@ class Limb:
         mixed = (1 - share) * fore + share * whole
         mixed = self.foreshorten(mixed / np.linalg.norm(mixed), arm)
         return mixed, float(np.clip(straight, 0.3, 1))
+
+    def borrow(self, arm, tip, size, lens=None):
+        """Fingertip and direction for a hand without 3D joints.
+
+        The picture shows the way from wrist to fingertip, the arm its slope.
+        """
+        focal, center = geometry.intrinsics(size, lens)
+        spot = np.r_[(tip - center) / focal, 1.0] * self.hand
+        flat = (tip - arm[0]) / focal
+        flat = flat / max(1e-9, np.linalg.norm(flat))
+        slope = self.direction(arm, size, lens)[0][2]
+        return spot, np.r_[flat * np.sqrt(max(0.0, 1 - slope**2)), slope]
 
     def foreshorten(self, ray, arm):
         """Steepen the slope when the arm looks shorter than the body allows.
@@ -365,7 +391,34 @@ WITHIN = 0.4  # Part of the target's own size that people spread their aim over.
 NOTHING = 30.0  # Degrees. Larger makes naming an object more likely.
 
 
-def glance(objects, away, lines, tips, rays, weights, size, lens=None):
+def held(objects, holders):
+    """Whether another hand is at each object. Holders are joints or lone wrists."""
+    found = np.zeros(len(objects), bool)
+    for i, o in enumerate(objects):
+        x, y, r, b = o.box
+        for p in holders:
+            p = np.atleast_2d(p)
+            # Of an arm only the wrist is known, a hand length from what it holds.
+            room = (0.6 if len(p) == 1 else 0.1) * max(r - x, b - y)
+            on = (p > [x - room, y - room]) & (p < [r + room, b + room])
+            found[i] |= on.all(1).sum() >= min(2, len(p))
+    return found
+
+
+def touching(objects, away, tip, tips, size, lens=None):
+    """From 0 to 1 how close each object is to the fingertip."""
+    if not objects:
+        return np.zeros(0)
+    focal = geometry.intrinsics(size, lens)[0]
+    boxes = np.array([o.box for o in objects], float)
+    z = float(np.median(tips[:, 2]))
+    out = np.maximum(0, np.maximum(boxes[:, :2] - tip, tip - boxes[:, 2:]))
+    gap = np.linalg.norm(out / focal, axis=1) * z
+    apart = np.log(np.maximum(away, 0.05) / max(z, 0.05))
+    return np.exp(-0.5 * (gap / ARM) ** 2 - 0.5 * (apart / SAME) ** 2)
+
+
+def glance(objects, away, lines, tips, rays, weights, size, lens=None, shown=0.0):
     """Probability of each object from the lines in the picture.
 
     Lines are (start, end, share) in pixels, end being the fingertip. The picture shows
@@ -418,11 +471,16 @@ def glance(objects, away, lines, tips, rays, weights, size, lens=None):
     same = np.exp(-0.5 * ((have - need) / SLOPE) ** 4)
     size_only = np.exp(-0.5 * ((np.abs(have) - np.abs(need)) / SLOPE) ** 4)
     score *= (0.5 * same + 0.5 * size_only) @ weights
+    # What the other hand holds up to the finger is hardly ever there by chance.
+    score *= 1 + HELD * shown
     return score / (score.sum() + EMPTY)
 
 
 BLUR = 6.0  # Degrees by which a line in the picture may miss an object.
 NEXT = 0.35  # Things further along the line are less likely, as a share of the width.
+HELD = 200.0  # How much likelier something held up to the fingertip is.
+ARM = 0.06  # Meters within which that counts.
+SAME = 0.25  # Relative difference in distance within which it counts.
 LOOSE = 0.15  # Relative error between the distances of finger and object.
 SLOPE = 0.4  # Error of the slope of a pose.
 EMPTY = 0.002  # Larger makes naming an object less likely.
@@ -480,10 +538,11 @@ class Sight3D:
         shares = nearness(objects, good, size) @ weights
         if fits is not None:
             # Two views of the same poses: what they aim at and where they land.
-            chances = np.array([fits[o.id] for o in objects]).reshape(-1, 2)
+            chances = np.array([fits[o.id] for o in objects]).reshape(-1, 3)
             shares = MIX * chances[:, 0] + (1 - MIX) * shares
             # The picture counts less when most poses lead out of the view.
-            inview = min(1.0, landed.mean() / FULL)
+            # Next to the fingertip it does not matter where the poses lead.
+            inview = np.maximum(min(1.0, landed.mean() / FULL), chances[:, 2])
             trust = PICTURE * (LEAST + (1 - LEAST) * inview)
             shares = (1 - trust) * shares + trust * chances[:, 1]
         fresh = {o.id: v for o, v in zip(objects, shares)}
@@ -493,7 +552,10 @@ class Sight3D:
         best = max(objects, key=lambda o: self.votes[o.id], default=None)
         lands = self.hits >= HITS and len(good) > 0
         if fits is not None:
-            sure = best is not None and self.votes[best.id] >= SURE
+            # A smaller chance is enough when nothing else comes close.
+            lead = sorted(self.votes.values())[-2:]
+            clear = len(lead) < 2 or lead[1] >= LEAD * lead[0]
+            sure = best is not None and self.votes[best.id] >= (FAIR if clear else SURE)
         else:
             sure = lands and best and self.votes[best.id] >= CHOOSE * self.hits
         if not lands:
@@ -510,6 +572,8 @@ HITS = 0.4  # Share of plausible directions that must reach a surface.
 AWAY = 0.35  # Likelihood of a direction that reaches nothing in view.
 MIX = 0.5  # Trust in the aim compared with the landing spot.
 SURE = 0.3  # Probability from which an object is named.
+FAIR = 0.25  # The same when it is far ahead of all others.
+LEAD = 3.0  # How many times likelier it is than the next one then.
 CHOOSE = 0.2  # Evidence needed to name an object rather than show only the spot.
 
 

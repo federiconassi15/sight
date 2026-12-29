@@ -275,7 +275,7 @@ class PostureTests(unittest.TestCase):
         ui.depth.available = True
         arm = self.arm()
         room = np.full((216, 384), 3.0)
-        ui.map = room, {None: 2.4}, []
+        ui.map = room, {None: 2.4}, [], room
         p = np.linspace(arm[0], [920, 345], 21)
         metric = np.array([0.5, 0.0, 2.4]), np.array([0.6, 0.15, 0.78])
         focus, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)
@@ -287,7 +287,8 @@ class PostureTests(unittest.TestCase):
         ui.depth.available = True
         arm = list(self.arm())
         arm[3] = None
-        ui.map = np.full((216, 384), 3.0), {None: 2.4}, []
+        room = np.full((216, 384), 3.0)
+        ui.map = room, {None: 2.4}, [], room
         p = np.linspace(arm[0], [920, 345], 21)
         metric = np.array([0.5, 0.0, 2.4]), np.array([0.6, 0.15, 0.78])
         _, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)

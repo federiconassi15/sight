@@ -36,6 +36,18 @@ Real photos of other people pointing, 63 pictures, half of them for the final ch
 On the own frames 95 of 102 after 78. The hand is not found in 11 to 13 of them, which is
 now the largest loss.
 
+Held up and small things, `loop/desk_room.py 130 77`, detections given. Right / wrong:
+
+| Scene | Before | Now |
+|---|---|---|
+| held up with the other hand | 0.04 / 0.04 | 0.87 / 0.01 |
+| the same, elbows out of view | 0.21 / 0.04 | 0.93 / 0.00 |
+| phone on top of the drawers | 0.28 / 0.51 | 0.58 / 0.15 |
+
+The holding hand was erased from the distance map together with what it held, and things
+below 0.1 % of the picture were never considered. The detector is the next limit: of 8 real
+phones shrunk to 30 pixels it finds 1 in the whole picture and 4 to 5 in a close look.
+
 Averaging the maps of the still camera (`depth.Room`), real frames: near target 53 of 53
 after voting (52 before), hand distance spread 0.135 to 0.068 m.
 

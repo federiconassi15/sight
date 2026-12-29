@@ -1,5 +1,7 @@
 """Pointing at real objects with depth, trained 3D correction and steady fists."""
 
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,7 +138,7 @@ class RoomTests(unittest.TestCase):
             )
             seen[low[1] : high[1], low[0] : high[0]] = 1.5
             ui.map, ui.depth.available = (
-                (depth.clear(seen, p, SIZE), {7: 1.5}, []),
+                (depth.clear(seen, p, SIZE), {7: 1.5}, [], seen),
                 True,
             )
             frame = np.zeros((720, 1280, 3), np.uint8)
@@ -440,6 +442,79 @@ class GlanceTests(unittest.TestCase):
         self.assertFalse(pointing.worn(Item(0, belt.box, "cup", 0.9, 0), arm))
         away = Item(0, (900, 480, 950, 510), "belt", 0.9, 0)
         self.assertFalse(pointing.worn(away, arm))
+
+
+class ShownTests(unittest.TestCase):
+    """Things held up with the other hand, and hands without 3D joints."""
+
+    SIZE = np.array([960, 720])
+    BOX = (400, 300, 480, 420)
+
+    def test_only_another_hand_at_the_thing_holds_it(self):
+        item = Item(0, self.BOX, "cup", 0.9, 0)
+        at, away = np.full((21, 2), [440.0, 400.0]), np.full((21, 2), [800.0, 600.0])
+        self.assertTrue(depth.held([item], [at])[0])
+        self.assertFalse(depth.held([item], [away])[0])
+        self.assertTrue(depth.held([item], [np.array([440.0, 460.0])])[0])
+        self.assertFalse(depth.held([item], [])[0])
+
+    def test_furniture_behind_an_arm_is_not_solid(self):
+        item, room = (
+            Item(0, self.BOX, "cup", 0.9, 0),
+            np.full((72, 96), 3.0, np.float32),
+        )
+        self.assertTrue(depth.solid(room, item, self.SIZE))
+        room[:, :44] = 0.9
+        self.assertFalse(depth.solid(room, item, self.SIZE))
+
+    def test_what_is_shown_to_the_finger_wins(self):
+        glance = GlanceTests()
+        plain = glance.look([1.0, 1.0], (0.8, 0, 0.6))
+        self.assertGreater(plain[0], 0)
+        items = [Item(k, self.BOX, "cup", 0.9, 0) for k in (0, 1)]
+        tips = np.tile([0.0, 0.0, 0.6], (4, 1))
+        near = depth.touching(items, [0.6, 3.0], (490, 360), tips, self.SIZE)
+        self.assertGreater(near[0], 0.9)
+        self.assertLess(near[1], 0.01)
+
+    def test_the_arm_stands_in_for_missing_joints(self):
+        room = np.full((72, 96), 1.5, np.float32)
+        arm = (np.array([500.0, 360.0]), np.array([400.0, 360.0]), 100.0, None)
+        limb = depth.Limb(room, arm, self.SIZE)
+        spot, ray = limb.borrow(arm, np.array([560.0, 360.0]), self.SIZE)
+        self.assertAlmostEqual(np.linalg.norm(ray), 1, places=6)
+        self.assertGreater(ray[0], 0.95)
+        self.assertAlmostEqual(spot[2], limb.hand)
+
+    def test_small_things_can_be_meant(self):
+        votes = [("phone", 0.8)] * 3
+        tiny, dot = (
+            Item(0, (400, 300, 413, 329), "phone", 0.8, 0),
+            Item(1, (400, 300, 405, 306), "phone", 0.8, 0),
+        )
+        tiny.votes.extend(votes)
+        dot.votes.extend(votes)
+        self.assertTrue(pointing.eligible(tiny, self.SIZE))
+        self.assertFalse(pointing.eligible(dot, self.SIZE))
+
+
+class DeskTests(unittest.TestCase):
+    def test_most_held_up_things_are_named(self):
+        folder = str(Path(__file__).with_name("loop"))
+        # Scenes in which the hand would be out of view give None.
+        code = (
+            "import desk_room as d; rng = d.np.random.default_rng;"
+            "got = [d.trial(rng([0, i]), 'held') for i in range(40)];"
+            "print(got.count('right') / (40 - got.count(None)))"
+        )
+        got = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=folder,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertGreater(float(got.stdout.split()[-1]), 0.6, got.stderr)
 
 
 if __name__ == "__main__":

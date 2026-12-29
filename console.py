@@ -96,6 +96,8 @@ class Console:
         self.map_time = 0
         self.pending = False
         self.reference = None
+        self.borrowed = False  # Direction taken from the arm.
+        self.holders = []
         self.reacher = depth.Sight3D()
         self.style = posture.Style(pt.HOME / "style.json")
         self.ranges = None, {}
@@ -462,7 +464,11 @@ class Console:
                 candidates.append((p, None, i))
                 continue
             if xyz is None:
-                if pointing:
+                if pointing and not calibrating and self.limb(p, size) is not None:
+                    # The arm tells the direction when the hand has no 3D joints.
+                    if min(s[0], s[5], s[8]) > 0.28:
+                        candidates.append((p, None, i))
+                elif pointing:
                     self.caption = "Show wrist and index finger clearly"
                 continue
             if not pointing and not (
@@ -550,8 +556,19 @@ class Console:
                 else None
             )
             limb = self.limb(p, size)
+            # Whatever else could hold something: other hands and wrists without one.
+            self.holders = [q for k, (q, *_) in enumerate(hands) if k != idx]
+            own = self.arm_near(p)
+            arms = getattr(self.args, "arms", (0, []))[1]
+            self.holders += [a[0] for a in arms if a is not own and not a[5]]
+            self.borrowed = xyz is None and limb is not None and not self.direct
+            if self.borrowed:
+                metric = limb[0].borrow(limb[1], p[8], size, self.lens.params)
+                d = metric[1]
             finger = metric[1] if metric is not None else None
-            if metric is not None and limb is not None and not calibrating:
+            if self.borrowed:
+                pass  # It already is the direction of the arm.
+            elif metric is not None and limb is not None and not calibrating:
                 reading, current = limb
                 d = depth.fuse(
                     metric[1],
@@ -565,7 +582,8 @@ class Console:
                 and palm_span(p) < 0.08 * size[0]
                 and self.arm_near(p) is not None
             )
-            at_screen = self.direct or calibrating or xyz is None
+            at_screen = self.direct or calibrating
+            at_screen = at_screen or (xyz is None and not self.borrowed)
             if not at_screen and self.aim_only and not self.pending:
                 plane = (
                     self.aim.prior
@@ -593,8 +611,12 @@ class Console:
                     focus = pt.target(objects, pos, self.focus)
                     if approximate:
                         self.caption = "Auto aim"
-                        if metric is not None and self.habit.watch(
-                            stamp, metric, self.aim.plain, objects, size
+                        if (
+                            not self.borrowed
+                            and metric
+                            and self.habit.watch(
+                                stamp, metric, self.aim.plain, objects, size
+                            )
                         ):
                             self.set_prior()
                     elif self.direct:
@@ -651,8 +673,16 @@ class Console:
         self.args.focus_every *= getattr(self.args, "stretch", 1)
         if candidates and pos is not None and not self.on_screen:
             # Look closer at the spot the finger reaches, small things are named there.
-            reach = 0.09 * size[0]
-            x, y = np.clip(pos, 0, size)
+            # Tight and wide looks take turns, one shows more detail, one misses less.
+            turn = int(now / 0.65) % 4
+            reach = (0.09 if turn in (0, 3) else 0.05) * size[0]
+            spot = pos if self.reacher.spot is None else self.reacher.spot
+            if self.focus and turn % 2:
+                # Or at what stands on the furniture right there.
+                left, top, right, bottom = self.focus.box
+                if min(right - left, bottom - top) > 0.14 * size[0]:
+                    spot = np.clip(spot[0], left, right), top - 0.4 * reach
+            x, y = np.clip(spot, 0, size)
             self.args.focus = tuple(
                 int(v) for v in (x - reach, y - reach, x + reach, y + reach)
             )
@@ -697,11 +727,11 @@ class Console:
         ):
             self.caption = "Measuring the room"
         else:
-            room, seen, _ = self.map
+            room, seen, _, whole = self.map
             # Both the hand and the room are read from one map, so a wrong overall
             # scale cannot move one relative to the other.
             z = limb[0].hand if limb else None
-            if self.point_uid in seen:
+            if self.point_uid in seen and not self.borrowed:
                 z = seen[self.point_uid]
                 if self.reference is None:
                     self.reference = metric[0][2]
@@ -734,23 +764,46 @@ class Console:
             else:
                 shares = None
                 spots, _ = depth.land(room, tips, rays, size, self.lens.params)
+                tips = np.tile(tips, (len(rays), 1))
+                weights = np.full(len(rays), 1 / len(rays))
+            # A box around the pointing hand is its own arm or sleeve, unless the other
+            # hand holds that thing.
+            shown = depth.held(objects, self.holders)
+            for k in np.flatnonzero(shown):
+                shown[k] = depth.solid(whole, objects[k], size)
+            most = np.where(shown, 2, 0)
+            grip = {o.id for o, v in zip(objects, shown) if v}
             ahead = [
                 o
-                for o in objects
-                if not any(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17))
+                for o, n in zip(objects, most)
+                if sum(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17)) <= n
                 and not (limb and pt.worn(o, limb[1]))
             ]
             fits = None
-            if guess:
-                away = [self.away_from(o, room, size) for o in ahead]
+            if guess or shown.any():
+                maps = [whole if o.id in grip else room for o in ahead]
+                away = [self.away_from(o, m, size) for o, m in zip(ahead, maps)]
                 chances, explains = depth.fit(
                     ahead, away, tips, rays, weights, size, self.lens.params
                 )
-                lines = posture.lines(limb[1], p[5], p[8], self.style.share)
+                if guess:
+                    lines = posture.lines(limb[1], p[5], p[8], self.style.share)
+                else:
+                    lines = [(p[5], p[8], 0.6), (p[0], p[8], 0.4)]
+                near = depth.touching(ahead, away, p[8], tips, size, self.lens.params)
+                near *= [o.id in grip for o in ahead]
                 flat = depth.glance(
-                    ahead, away, lines, tips, rays, weights, size, self.lens.params
+                    ahead,
+                    away,
+                    lines,
+                    tips,
+                    rays,
+                    weights,
+                    size,
+                    self.lens.params,
+                    near,
                 )
-                fits = {o.id: (v, w) for o, v, w in zip(ahead, chances, flat)}
+                fits = {o.id: v for o, *v in zip(ahead, chances, flat, near)}
             focus, pos = self.reacher.update(stamp, ahead, spots, size, shares, fits)
             if guess:
                 best = max(self.reacher.votes, key=self.reacher.votes.get, default=None)
@@ -760,7 +813,7 @@ class Console:
             if focus is not None:
                 x, y, r, b = focus.box
                 pos = np.clip(pos, [x, y], [r - 1, b - 1])
-                away = self.away_from(focus, room, size)
+                away = self.away_from(focus, whole if focus.id in grip else room, size)
                 self.caption = f"{focus.name}   {away:.1f} m from camera"
                 self.away = away
             elif pos is not None:
@@ -773,9 +826,9 @@ class Console:
 
     def away_from(self, item, room, size):
         """Distance of an object, measured once per depth map."""
-        key = item.id, *(v // 8 for v in item.box)
-        if self.ranges[0] is not room:
-            self.ranges = room, {}
+        key = item.id, id(room), *(v // 8 for v in item.box)
+        if self.ranges[0] is not self.map:
+            self.ranges = self.map, {}
         known = self.ranges[1]
         if key not in known:
             known[key] = depth.distance(room, item, size)
@@ -824,10 +877,13 @@ class Console:
             arm = attach(p, arms)
             limb = next((v for a, v in limbs if a is arm), None)
             found[i] = depth.at_hand(room, p, size, limb)
-        # The finger must not run into its own hand.
-        for p in seen.values():
+        # The finger must not run into its own hand. The other one may hold the target.
+        mine = [p for i, p in seen.items() if i == self.point_uid] or seen.values()
+        whole = room
+        for p in mine:
             room = depth.clear(room, p, size)
-        return room, found, limbs
+            whole = depth.clear(whole, p, size, 0.06)
+        return room, found, limbs, whole
 
     def analyze(self, im, frame, now):
         result = self.mask.result

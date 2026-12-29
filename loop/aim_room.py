@@ -245,7 +245,7 @@ def trial(rng, style, aim=None, gone=False, habit=None):
         base = pixel(tip - 0.08 * ray)
         flat = posture.lines(arm, base, joints[8], habit and habit.share)
         flat = depth.glance(items, away, flat, tips, rays, weights, SIZE)
-        fits = {o.id: (v, w) for o, v, w in zip(items, chances, flat)}
+        fits = {o.id: (v, w, 0.0) for o, v, w in zip(items, chances, flat)}
         got, spot = sight.update(0, items, spots, SIZE, shares, fits)
     else:
         line = aim(fused, limb, arm, tip, SIZE)

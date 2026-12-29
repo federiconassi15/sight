@@ -98,12 +98,15 @@ def worn(o, arm):
     )
 
 
+SMALL = 0.0002  # Share of the picture, about a phone four meters away.
+
+
 def eligible(o, size):
     if o.label.lower() in IGNORE or o.name == "unidentified":
         return False
     fraction = area(o.box) / max(1, size[0] * size[1])
     return (
-        0.001 <= fraction <= 0.78
+        SMALL <= fraction <= 0.78
         and o.score >= 0.42
         and (len(o.votes) >= 2 or o.score >= 0.78)
     )
