@@ -92,38 +92,40 @@ def boxes_only(model, size):
     )
 
 
+def open_graph(weights, size, path):
+    """Save an open detector that only answers with things.txt. Returns all its words."""
+    import shutil
+
+    import onnx
+    import torch
+    from ultralytics import YOLOE
+
+    from vocabulary import mute
+
+    torch.set_num_threads(2)
+    with tempfile.TemporaryDirectory(dir=Path(path).parent) as tmp:
+        f = Path(tmp) / "sight.pt"
+        shutil.copyfile(weights, f)
+        quiet = YOLOE(str(f))
+        names = [quiet.names[i] for i in range(len(quiet.names))]
+        if len(names) != 4585:
+            raise ValueError("Expected a prompt-free model")
+        mute(quiet.model)
+        filename = quiet.export(
+            format="onnx", imgsz=size, opset=17, simplify=True, device="cpu", nms=False
+        )
+        graph = boxes_only(onnx.load(filename), size)
+    onnx.save(graph, str(path))
+    return names
+
+
 def export(key, path):
     import onnx
 
     if key.startswith("objects"):
-        import torch
-        from ultralytics import YOLOE
-
-        from vocabulary import mute
-
-        torch.set_num_threads(2)
-        model = YOLOE("yoloe-26s-seg-pf.pt")
-        size = SHAPES[key][0]
-        names = [model.names[i] for i in range(len(model.names))]
-        if len(names) != 4585:
-            raise ValueError("Expected the prompt-free Sight model")
+        names = open_graph("yoloe-26s-seg-pf.pt", SHAPES[key][0], path)
         (CACHE / "names.json").write_text(json.dumps(names))
-        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
-            import shutil
-
-            f = Path(tmp) / "sight.pt"
-            shutil.copyfile("yoloe-26s-seg-pf.pt", f)
-            quiet = YOLOE(str(f))
-            mute(quiet.model)
-            filename = quiet.export(
-                format="onnx",
-                imgsz=size,
-                opset=17,
-                simplify=True,
-                device="cpu",
-                nms=False,
-            )
-            result = boxes_only(onnx.load(filename), size)
+        return
     else:
         import onnxruntime as ort
 
@@ -152,6 +154,11 @@ def export(key, path):
         if part == "det":
             result = raw_detector(result)
     onnx.save(result, str(path))
+
+
+def portable(weights, path):
+    names = open_graph(weights, 640, path)
+    Path(path).with_suffix(".json").write_text(json.dumps(names))
 
 
 def verify(key):
@@ -263,11 +270,16 @@ def optional_hand():
 def optional_plans():
     import hashlib
 
-    from extras import FACE, MODELS, PALM, ROOT
+    from extras import FACE, MODELS, PALM, ROOT, open_names
+    from vocabulary import CAREFUL, LIST
 
+    open_names(ROOT / "yoloe-26l-seg-pf.pt")
     for key, file in [
         ("palm", PALM),
         ("coco640", "yolo26s-seg.onnx"),
+        ("careful-everyday", "yolo26l.onnx"),
+        (f"careful-names-{LIST}", CAREFUL),
+        ("naming", "siglip2-b32-256.onnx"),
         ("sface", FACE),
     ]:
         path = ROOT / file
@@ -303,4 +315,6 @@ if __name__ == "__main__":
             engine_path("hand3d").unlink(missing_ok=True)
             print("3D hand engine unavailable, using ONNX for refinement")
     else:
-        {"export": export, "build": build, "verify": verify}[sys.argv[1]](*sys.argv[2:])
+        {"export": export, "build": build, "verify": verify, "open": portable}[
+            sys.argv[1]
+        ](*sys.argv[2:])

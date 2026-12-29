@@ -14,12 +14,15 @@ CACHE = Path.home() / ".cache" / "sight" / "trt-v1"
 EXTRA = {
     "coco640": (640, 640),
     "sface": (112, 112),
+    "naming": (256, 256),
 }
 
 
 def input_shape(key):
     if key == "palm":
         return (1, 192, 192, 3)
+    if key.startswith("careful"):
+        return (1, 3, 640, 640)
     if key in EXTRA:
         return (1, 3, *EXTRA[key])
     return (1, 224, 224, 3) if key.startswith("hand3d") else (1, 3, *SHAPES[key])
@@ -53,15 +56,19 @@ def engine_path(key):
     if key.startswith("body-"):
         key = "xl384-" + key
     if key.startswith("objects-"):
-        key = "things-" + key  # Rebuilt once with the reduced vocabulary.
+        from vocabulary import LIST
+
+        key = f"things-{LIST}-{key}"  # Built anew for every word list.
     return CACHE / f"{key}-{trt.__version__}.engine"
 
 
 def usable_path(key):
     """The engine to load, an earlier build when the current one is missing."""
     path = engine_path(key)
-    older = path.with_name(path.name.removeprefix("things-"))
-    return older if not path.exists() and older.exists() else path
+    if path.exists() or not key.startswith("objects-"):
+        return path
+    older = [*path.parent.glob("*" + path.name[path.name.index(key) :])]
+    return max(older, key=lambda p: p.stat().st_mtime, default=path)
 
 
 def cuda_runtime():
@@ -178,7 +185,11 @@ class Engine:
             self.outputs = ["Identity", "Identity_1", "Identity_2", "Identity_3"]
         if key.endswith("-pose"):
             self.outputs = ["simcc_x", "simcc_y"]
-        if key.startswith("objects"):
+        if key == "naming":
+            self.outputs = ["pooler_output"]
+        if key == "careful-everyday":
+            self.outputs = ["output0"]
+        if key.startswith(("objects", "careful-names")):
             self.outputs = ["xyxy", "confidence", "classes"]
 
     def run(self, array):
@@ -289,7 +300,7 @@ def letterbox(frame, size, destination=None):
     return cv.dnn.blobFromImage(im, 1 / 255, swapRB=True), gain, x, y
 
 
-def unpack(rows, names, shape, gain, x, y, threshold):
+def unpack(rows, names, shape, gain, x, y, threshold, most=40):
     h, w = shape[:2]
     result = []
     for row in rows[0]:
@@ -299,7 +310,7 @@ def unpack(rows, names, shape, gain, x, y, threshold):
         box = (max(0, int(a)), max(0, int(b)), min(w, int(c)), min(h, int(d)))
         if box[2] > box[0] and box[3] > box[1]:
             result.append((box, names[int(row[5])], float(row[4])))
-        if len(result) >= 40:
+        if len(result) >= most:
             break
     return result
 
@@ -312,7 +323,7 @@ def object_predictor(args):
     names = json.loads((CACHE / "names.json").read_text())
     models = {}
 
-    def predict(frame):
+    def predict(frame, least=None):
         size = 640 if getattr(args, "detail", False) or args.size == 640 else 512
         if size not in models:
             models.clear()
@@ -321,7 +332,15 @@ def object_predictor(args):
         blob, gain, x, y = letterbox(frame, size, engine.host[engine.input])
         boxes, confidence, classes = models[size].run(blob)
         rows = decode_objects(
-            boxes, confidence, classes, names, frame.shape, gain, x, y, args.conf
+            boxes,
+            confidence,
+            classes,
+            names,
+            frame.shape,
+            gain,
+            x,
+            y,
+            args.conf if least is None else least,
         )
         return [row for row in rows if row[1] in THINGS]
 
@@ -334,7 +353,8 @@ def decode_objects(boxes, confidence, classes, names, shape, gain, x, y, thresho
     rows = np.column_stack(
         (boxes[0][:, ids].T, confidence[0, 0, ids], classes[0, 0, ids])
     )
-    return unpack(rows[None], names, shape, gain, x, y, threshold)
+    most = 40 if threshold > 0.15 else 120
+    return unpack(rows[None], names, shape, gain, x, y, threshold, most)
 
 
 def pose_models(kind):

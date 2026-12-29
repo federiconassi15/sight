@@ -5,6 +5,9 @@ from time import monotonic
 import cv2 as cv
 import numpy as np
 
+import evidence
+from evidence import overlap
+
 
 def follow(previous, gray, points):
     points = np.asarray(points, np.float32)
@@ -166,15 +169,7 @@ class SteadyBody:
         return result
 
 
-def overlap(a, b):
-    x, y, r, d = a
-    u, v, w, h = b
-    intersection = max(0, min(r, w) - max(x, u)) * max(0, min(d, h) - max(y, v))
-    return intersection / max(1, (r - x) * (d - y) + (w - u) * (h - v) - intersection)
-
-
-SURE = 0.35  # Shown and allowed to start a track.
-KEEP = 0.18  # Only allowed to continue one.
+SURE, KEEP = evidence.SURE, evidence.KEEP
 
 
 def clean(boxes):
@@ -288,6 +283,17 @@ def closeup(frame, crop, predict):
     return rows
 
 
+def cut(box, crop, shape):
+    """Whether a part of the picture shows this box incompletely."""
+    h, w = shape[:2]
+    return (
+        (box[0] < crop[0] + 4 and crop[0] > 0)
+        or (box[1] < crop[1] + 4 and crop[1] > 0)
+        or (box[2] > crop[2] - 4 and crop[2] < w)
+        or (box[3] > crop[3] - 4 and crop[3] < h)
+    )
+
+
 def around(focus, shape):
     """Crop around the hand or selected box, None when a closer look is pointless."""
     h, w = shape[:2]
@@ -324,7 +330,10 @@ def looks_same(before, after, box):
 
 
 class Objects:
-    def __init__(self, predict, args):
+    def __init__(self, predict, args, names=None):
+        self.looks = {}  # The last careful look at each part of the picture.
+        self.names = names
+        self.votes = {}
         self.close = []  # Time, picture and row of things only seen up close.
         self.sweep = None
         self.turn = 0
@@ -378,7 +387,29 @@ class Objects:
         self.key = small
         self.detail = detail
         out = []
+        if getattr(self.predict, "careful", None):
+            detected = self.joined(frame, focus if zoom else None, sweep)
+        else:
+            detected = self.simple(frame, focus if zoom else None, sweep)
+        if self.names is not None:
+            detected = self.names(frame, detected, focus, self.votes)
+        for box, label, score in clean(detected):
+            old = max(
+                (b for b in self.previous if b[1] == label),
+                key=lambda b: overlap(b[0], box),
+                default=None,
+            )
+            if old and overlap(old[0], box) > 0.65:
+                box = tuple(round(0.7 * a + 0.3 * b) for a, b in zip(box, old[0]))
+            out.append((box, label, score))
+        self.last = monotonic()
+        self.previous = out
+        return out
+
+    def simple(self, frame, focus, sweep):
+        """Rows of the fast detectors, with small things found in close looks."""
         detected = list(self.predict(frame))
+        zoom = focus is not None
         crop = around(focus, frame.shape) if zoom else None
         if sweep:
             crop = corner(self.turn, frame.shape)
@@ -414,15 +445,72 @@ class Objects:
         for _, _, row in self.close:
             # The whole picture names what it sees clearly. Close looks add the rest.
             merge(detected, row, 0.25)
-        for box, label, score in clean(detected):
-            old = max(
-                (b for b in self.previous if b[1] == label),
-                key=lambda b: overlap(b[0], box),
-                default=None,
-            )
-            if old and overlap(old[0], box) > 0.65:
-                box = tuple(round(0.7 * a + 0.3 * b) for a, b in zip(box, old[0]))
-            out.append((box, label, score))
-        self.last = monotonic()
-        self.previous = out
-        return out
+        return detected
+
+    def joined(self, frame, focus, sweep):
+        """Every look of the last seconds weighed together, see evidence.py."""
+        h, w = frame.shape[:2]
+        now = monotonic()
+        rows = [
+            (box, word, score, evidence.FAST, everyday)
+            for box, word, score, everyday in self.predict.look(frame)
+        ]
+        crop = around(focus, frame.shape) if focus is not None else None
+        spot = "focus"
+        if sweep:
+            spot = self.turn % 5
+            self.turn += 1
+            crop = corner(spot - 1, frame.shape) if spot else (0, 0, w, h)
+        if crop is not None:
+            took = monotonic()
+            a, t, c, d = crop
+            found = [
+                ((i + a, j + t, k + a, l + t), word, score, everyday)
+                for (i, j, k, l), word, score, everyday in self.predict.careful(
+                    frame[t:d, a:c]
+                )
+            ]
+            kind = evidence.PART if spot else evidence.WHOLE
+            self.looks[spot] = (now, frame, crop, kind, found)
+            now = monotonic()
+            took = now - took
+            self.sweep = now + 0.7 + 5 * took
+            if focus is not None:
+                self.zoom = now + getattr(self.args, "focus_every", 0.62)
+        elif focus is not None:
+            self.zoom = now + getattr(self.args, "focus_every", 0.62)
+        self.looks = {
+            key: look
+            for key, look in self.looks.items()
+            if now - look[0] < REMEMBER and look[1].shape == frame.shape
+        }
+
+        fresh = {}
+
+        def holds(key, box):
+            """Whether a look saw this box whole and the picture there is the same."""
+            if (key, box) not in fresh:
+                _, before, crop, kind, _ = self.looks[key]
+                fresh[key, box] = (
+                    kind == evidence.WHOLE or not cut(box, crop, frame.shape)
+                ) and (before is frame or looks_same(before, frame, box))
+            return fresh[key, box]
+
+        for key, (_, _, _, kind, found) in self.looks.items():
+            rows += [
+                (box, word, score, kind, everyday)
+                for box, word, score, everyday in found
+                if holds(key, box)
+            ]
+
+        def seen(box):
+            kinds = {evidence.FAST}
+            for key, look in self.looks.items():
+                if look[3] not in kinds and holds(key, box):
+                    kinds.add(look[3])
+            return tuple(sorted(kinds))
+
+        result, self.votes = evidence.judge(
+            rows, seen, getattr(self.args, "conf", 0.36)
+        )
+        return result

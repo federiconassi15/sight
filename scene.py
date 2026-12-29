@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import cv2 as cv
 import numpy as np
 
-from tracking import SURE, overlap
+from evidence import SURE, overlap
 from vocabulary import PLAIN
 
 
