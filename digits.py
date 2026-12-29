@@ -116,6 +116,16 @@ def reconcile(p, s, refined, quality):
     return p + weight[:, None] * (refined - p), np.where(recover, 0.34, s)
 
 
+def together(straight, odds):
+    """Chances that four fingers are stretched, from the joints and from the picture."""
+    if straight is None:
+        return 1 / (1 + np.exp(-odds))
+    joints = np.clip(np.asarray(straight, float), 0.01, 0.99)
+    joints = np.log(joints / (1 - joints))
+    mixed = 0.6 * joints + 0.4 * np.clip(odds, -LIMIT, LIMIT)
+    return 1 / (1 + np.exp(-mixed))
+
+
 @dataclass
 class Track:
     uid: int
@@ -162,7 +172,12 @@ class Track:
             self.reading = found
         return self.reading
 
-    def points(self, straight, now):
+    @property
+    def others(self):
+        """Whether the picture clearly shows a second open finger, the thumb aside."""
+        return self.evidence is not None and bool((self.evidence[1][2:] > CLEAR).any())
+
+    def points(self, straight, now, spread=False):
         """Steady decision whether only the index finger is stretched out."""
         fresh = np.asarray(straight, float)
         last, value = self.straight or (-1, fresh)
@@ -176,7 +191,7 @@ class Track:
         held = 0 < now - self.pointing < 0.6 and index > 0.35 and others[1] < 0.75
         if clear:
             self.pointing = now
-        return bool(clear or held)
+        return bool(clear or (held and not spread))
 
     def smooth(self, points, valid, now):
         """Keep 2D and wrist-relative 3D filters local to this hand."""

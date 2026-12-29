@@ -458,7 +458,7 @@ class Hands:
             if reading is not None:
                 bits = reading
                 if odds is not None:
-                    straight = 1 / (1 + np.exp(-odds[1:]))
+                    straight = digits.together(straight, odds[1:])
                 sign = gesture(bits)
             else:
                 lone = single_digit(p, s, result.world.get(len(result)))
@@ -473,20 +473,20 @@ class Hands:
             )
             if straight is None and stretched:
                 straight = np.zeros(4)
-            if stretched:
-                track.reached = now
-            # The reader is steady by itself. Only a hand seen from its edge at the end
-            # of a stretched arm needs the longer memory for pointing.
-            sure = reading is not None and now - track.reached > 0.6
-            if straight is not None and sign != "Middle finger" and not sure:
+            if straight is not None and sign != "Middle finger":
                 if stretched:
                     # Fingers held together behind the index finger still point.
                     straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
                 if unable:
                     straight = np.r_[0.0, straight[1:]]
-                if track.points(straight, now):
+                others = reading is not None and not stretched and track.others
+                if track.points(straight, now, others):
                     sign = "Pointing"
-                    if bits is not None and (stretched or reading is not None):
+                    if (
+                        bits is not None
+                        and (stretched or reading is not None)
+                        and not others
+                    ):
                         bits = (bits[0], True, False, False, False)
                 elif sign == "Pointing" and straight[0] < 0.5:
                     sign = gesture(bits)
