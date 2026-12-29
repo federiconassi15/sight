@@ -69,11 +69,9 @@ Seeds below 100 were used for tuning. Real frames of one room, used for tuning t
 target 49 of 53, second target 20 of 26, a far target from an arm at a slant 0 of 23.
 
 Objects, 40 indoor COCO photos, found / named: large .97/.93, medium .86/.71, small .60/.47.
-<<<<<<< HEAD
 Hands: finger right .92, all four .88; far 45 px hands found .92 (.87 before), pointing ones
 read as pointing .90 (.69), open ones wrongly .17 (.22). Turning hands of unseen people: count
 right .69 (.52), count changes per second 0.5 (1.6). Fist: 5 count changes after 19.
-=======
 
 Objects on photos never used for tuning, found / named. After = both fast detectors, all
 five careful looks and the second opinion. The picture stands still, so it is the best case.
@@ -95,7 +93,6 @@ five careful looks and the second opinion. The picture stands still, so it is th
 - Tried without gain: the second opinion on everyday classes (.55 right, the detector .85),
   square or several crops, a penalty for odd words, 8 bit weights for the second opinion.
 Hands: finger right .91, all four .88; far 35 px hands found .82.
->>>>>>> worktree-agent-a1e91121589986626
 Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
 count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
