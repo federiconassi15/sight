@@ -128,7 +128,7 @@ class View:
     def __init__(self):
         self.hits = []
         self.hands = {
-            side: (Steady(0.3, 0.8), Steady(0.3, 0.8)) for side in ("Left", "Right")
+            side: (Steady(0.1, 0.8), Steady(0.1, 0.8)) for side in ("Left", "Right")
         }
         self.sides = {}
         self.answer = Steady(0.25, 0.9, (None, ""))
@@ -233,7 +233,7 @@ class View:
             if side is None:
                 continue
             sign = signs[i] if i < len(signs) else ""
-            count = 1 if sign == "Pointing" else None if bits is None else sum(bits)
+            count = sum(bits) if bits is not None else 1 if sign == "Pointing" else None
             fresh[side] = count, sign or ("Hand" if count is None else f"{count} up")
         if len(self.sides) > 60:
             self.sides.clear()

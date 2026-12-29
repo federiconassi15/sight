@@ -115,7 +115,7 @@ class FingerTests(unittest.TestCase):
 
         search = palms.Palms.__new__(palms.Palms)
         search.pose = joints
-        q, s = search.second(None, p.mean(0), 80, 2)
+        q, _ = search.second(None, p.mean(0), 80, 2)
         np.testing.assert_allclose(q, p)
         self.assertEqual(len(boxes), 2)
         low, high = np.array(boxes[1]).reshape(2, 2)
