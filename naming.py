@@ -134,6 +134,7 @@ class Names:
             if (
                 (word in EVERYDAY and not doubt)
                 or word in PEOPLE
+                or word not in self.words.index
                 or min(box[2] - box[0], box[3] - box[1]) < 8
             ):
                 result.append((box, word, score))

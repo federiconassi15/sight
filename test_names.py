@@ -154,7 +154,7 @@ class SecondOpinion(unittest.TestCase):
         self.assertEqual(self.ask("book", 0.2), (BOX, "book", 0.2))
 
     def test_sure_everyday_names_and_people_stay(self):
-        for word in ("cup", "person"):
+        for word in ("cup", "person", "a word added later"):
             self.assertEqual(self.ask(word, 0.8), (BOX, word, 0.8))
         self.assertEqual(self.names.notes, [])
 
