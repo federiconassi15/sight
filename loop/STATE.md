@@ -32,6 +32,26 @@ Seeds below 100 were used for tuning. Real frames of one room, used for tuning t
 target 49 of 53, second target 20 of 26, a far target from an arm at a slant 0 of 23.
 
 Objects, 40 indoor COCO photos, found / named: large .97/.93, medium .86/.71, small .60/.47.
+
+Objects on photos never used for tuning, found / named. After = both fast detectors, all
+five careful looks and the second opinion. The picture stands still, so it is the best case.
+
+| Photos | Before | After |
+|:---|:---:|:---:|
+| 100 COCO, large (199) | .91/.82 | .89/.81 |
+| 100 COCO, medium (342) | .77/.67 | .83/.76 |
+| 100 COCO, small (265) | .45/.40 | .60/.56 |
+| 120 Open Images, large (368) | .70/.57 | .80/.67 |
+| 120 Open Images, medium (240) | .59/.48 | .70/.57 |
+| 120 Open Images, small (65) | .45/.37 | .48/.40 |
+
+- Unlabeled names per photo rose from 2.5 to 2.6 (COCO) and from 5.3 to 7.2 (Open Images,
+  where many real things have no label).
+- Without the careful looks (no engines, or the first seconds) it is no better than before.
+- Weakest: shelves .22, cupboards .26, plates .27, drawers .33, desks .36, handbags .34.
+- Not measured: time of the larger engines on the Jetson, and anything on a live camera there.
+- Tried without gain: the second opinion on everyday classes (.55 right, the detector .85),
+  square or several crops, a penalty for odd words, 8 bit weights for the second opinion.
 Hands: finger right .91, all four .88; far 35 px hands found .82.
 Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
 count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
@@ -65,4 +85,4 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).
-3. In work on separate branches: names of objects, finger reading, update at start and speed.
+3. In work on separate branches: finger reading, update at start and speed.

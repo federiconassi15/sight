@@ -141,8 +141,8 @@ No cherry-picking. These are the current numbers and the marks they still have t
 | Right object while pointing, simulated rooms | 75 % | 95 % |
 | The same after it learned that you aim by eye, simulated | 85 % | 95 % |
 | Names something although you point out of the picture, simulated | 9 % | 0 % |
-| Large objects found / named, photos | 97 / 93 % | 95 % |
-| Small objects found / named, photos | 60 / 47 % | 95 % |
+| Large objects found / named, 100 new photos | 89 / 81 % | 95 % |
+| Small objects found / named, 100 new photos | 60 / 56 % | 95 % |
 | One finger read correctly | 91 % | 95 % |
 
 How they are measured and what comes next is in [loop/STATE.md](loop/STATE.md).
