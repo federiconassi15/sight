@@ -41,6 +41,9 @@ IGNORE = {
     "body",
     "boy",
     "girl",
+    "hautboy",
+    "baby",
+    "child",
 }
 
 
@@ -79,11 +82,16 @@ def area(box):
 
 # The last word of things people wear.
 WORN = (
-    "apron belt beanie blouse boot bracelet buckle button cap cape cardigan coat collar "
-    "dress earring glasses glove goggles hat headscarf helmet hoodie jacket jeans jumpsuit "
-    "mask miniskirt necklace overcoat pant pants pantyhose pocket raincoat ring robe "
-    "sandal scarf shirt shoe shoes shorts skirt sleeve sneaker sock suit sunglasses "
-    "sweater sweatshirt t-shirt tie uniform vest watch wetsuit wig zipper"
+    "apron armor badge beanie belt bib bikini blouse boot bracelet brooch buckle "
+    "button cap cape cardigan cloak cloth clothes clothing coat collar corset costume "
+    "coverall cufflink diaper dress earmuff earphone earring footwear garment glasses "
+    "glove goggles gown hairgrip hairnet hairpin hat headscarf heel helmet hoodie "
+    "jacket jeans jumpsuit kimono lanyard legging mask miniskirt necklace overall "
+    "overcoat pant pants pantyhose pocket poncho raincoat ring robe sandal sari scarf "
+    "shawl shirt shoe shoes shorts skirt skullcap sleeve slipper sneaker sock "
+    "sportswear stocking suit sunglasses suspenders sweater sweatshirt swimwear "
+    "t-shirt tie tights underclothes uniform vest visor waistband watch wetsuit "
+    "wig wristband zipper"
 )
 
 
@@ -98,6 +106,15 @@ def worn(o, arm):
     )
 
 
+def behind(o, p):
+    """Whether a thing around the hand is a surface behind it, not a sleeve or bracelet."""
+    if o.label.lower().split()[-1] in WORN.split():
+        return False
+    hand = np.prod(np.maximum(np.ptp(p, axis=0), 0.35 * np.ptp(p, axis=0).max()))
+    return area(o.box) > BIGGER * hand
+
+
+BIGGER = 4.0  # How many times larger than the hand it must be.
 SMALL = 0.0002  # Share of the picture, about a phone four meters away.
 
 

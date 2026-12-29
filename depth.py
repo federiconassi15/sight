@@ -418,7 +418,9 @@ def touching(objects, away, tip, tips, size, lens=None):
     return np.exp(-0.5 * (gap / ARM) ** 2 - 0.5 * (apart / SAME) ** 2)
 
 
-def glance(objects, away, lines, tips, rays, weights, size, lens=None, shown=0.0):
+def glance(
+    objects, away, lines, tips, rays, weights, size, lens=None, shown=0.0, wall=None
+):
     """Probability of each object from the lines in the picture.
 
     Lines are (start, end, share) in pixels, end being the fingertip. The picture shows
@@ -458,6 +460,15 @@ def glance(objects, away, lines, tips, rays, weights, size, lens=None, shown=0.0
         )
         score += share * np.maximum(near, 0) / (high - low)
     score *= np.exp(-gap / NEXT)
+    # A finger may touch a picture, a screen or a map at any angle. Then the thing behind
+    # the fingertip is meant when it is as far away as the finger.
+    apart = np.log(np.maximum(away, 0.05) / max(float(tips[:, 2] @ weights), 0.05))
+    if wall is not None:
+        # What is right behind the fingertip counts, not the middle of a large thing.
+        spot = np.log(max(wall, 0.05) / max(float(tips[:, 2] @ weights), 0.05))
+        apart = np.maximum(np.abs(apart) * FAR_SIDE, abs(spot))
+    root = np.sqrt((r - x) * (b - y) / (size[0] * size[1]))
+    touch = inside * np.exp(-0.5 * (apart / LEVEL) ** 2) * TOUCH / (0.05 + root)
     # Slope of the poses and of the way to each object, away from the camera.
     focal, center = geometry.intrinsics(size, lens)
     z = np.asarray(away, float)[:, None] * np.exp(LOOSE * _far[: len(rays)])
@@ -471,6 +482,7 @@ def glance(objects, away, lines, tips, rays, weights, size, lens=None, shown=0.0
     same = np.exp(-0.5 * ((have - need) / SLOPE) ** 4)
     size_only = np.exp(-0.5 * ((np.abs(have) - np.abs(need)) / SLOPE) ** 4)
     score *= (0.5 * same + 0.5 * size_only) @ weights
+    score += touch
     # What the other hand holds up to the finger is hardly ever there by chance.
     score *= 1 + HELD * shown
     return score / (score.sum() + EMPTY)
@@ -478,6 +490,9 @@ def glance(objects, away, lines, tips, rays, weights, size, lens=None, shown=0.0
 
 BLUR = 6.0  # Degrees by which a line in the picture may miss an object.
 NEXT = 0.35  # Things further along the line are less likely, as a share of the width.
+TOUCH = 0.004  # Chance that a finger in front of a thing touches it, by its size.
+FAR_SIDE = 0.5  # What the distance of the whole thing counts then.
+LEVEL = 0.1  # Relative difference in distance within which that can be.
 HELD = 200.0  # How much likelier something held up to the fingertip is.
 ARM = 0.06  # Meters within which that counts.
 SAME = 0.25  # Relative difference in distance within which it counts.

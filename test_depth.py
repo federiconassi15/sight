@@ -431,6 +431,29 @@ class GlanceTests(unittest.TestCase):
     def test_a_finger_into_the_room_reaches_it(self):
         self.assertGreater(self.look([5.0, 1.0], (0.2, 0, 1))[0], depth.SURE)
 
+    def test_a_finger_on_a_poster_means_the_poster(self):
+        # The fingertip is past the middle, so the line leads away from it.
+        poster = Item(0, (300, 100, 460, 600), "poster", 0.9, 0)
+        cup = Item(1, (700, 560, 760, 620), "cup", 0.9, 0)
+        focal, middle = geometry.intrinsics(self.SIZE, None)
+        end = np.array([440.0, 360.0])
+        poses = self.poses(np.r_[(end - middle) / focal, 1], (1, 0, 0))
+        lines = [(np.array([340.0, 360.0]), end, 1.0)]
+        for far, wall in ((1.0, 1.0), (4.0, 4.0)):
+            got = depth.glance(
+                [poster, cup], [far, 1.0], lines, *poses, self.SIZE, wall=wall
+            )
+            self.assertEqual(got[0] > 0.6, far == 1.0, got)
+
+    def test_only_large_things_lie_behind_a_hand(self):
+        p = np.random.default_rng(0).uniform([400, 300], [460, 370], (21, 2))
+        board = Item(0, (200, 100, 700, 500), "blackboard", 0.9, 0)
+        self.assertTrue(pointing.behind(board, p))
+        self.assertFalse(pointing.behind(Item(0, board.box, "coat", 0.9, 0), p))
+        self.assertFalse(
+            pointing.behind(Item(0, (390, 290, 470, 380), "toy", 0.9, 0), p)
+        )
+
     def test_nothing_to_choose_from(self):
         poses = self.poses((0, 0, 1), (1, 0, 0))
         self.assertEqual(len(depth.glance([], [], [], *poses, self.SIZE)), 0)

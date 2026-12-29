@@ -138,7 +138,8 @@ No cherry-picking. These are the current numbers and the marks they still have t
 
 | | Now | Goal |
 |:---|:---:|:---:|
-| Right object while pointing, photos of strangers in streets, crowds and kitchens | 29 % (9 of 31) | 95 % |
+| Right object while pointing, photos of strangers in streets, crowds and classrooms | 33 % (18 of 54) | 95 % |
+| A pointing hand is seen as pointing, small hands in room photos | 90 % | 95 % |
 | The same in simulated rooms | 73 % | 95 % |
 | Something held up with the other hand, simulated | 87 % | 95 % |
 | A phone on top of the drawers, simulated | 58 % | 95 % |

@@ -482,14 +482,23 @@ class Console:
             candidates = []
         if candidates:
             self.aiming = True
-            if self.last_wrist is not None and stamp - self.last_ray < 0.23:
-                candidates.sort(
-                    key=lambda pair: (
-                        pair[2] >= len(self.hand_ids)
-                        or self.hand_ids[pair[2]] != self.point_uid,
-                        distance(pair[0][0], self.last_wrist),
-                    )
+            fresh = self.last_wrist is not None and stamp - self.last_ray < 0.23
+            leads = {i: digits.ahead(q, hands[i][1]) for q, _, i in candidates}
+            clear = max(leads.values()) > digits.STANDS_OUT
+
+            def order(candidate):
+                """The hand that points most clearly, or the one that did so before."""
+                q, _, i = candidate
+                known = i < len(self.hand_ids) and self.hand_ids[i] == self.point_uid
+                signs = getattr(hands, "signs", [])
+                return (
+                    i < len(signs) and signs[i] != "Pointing",
+                    clear and leads[i] < 0.15,
+                    fresh and not known,
+                    distance(q[0], self.last_wrist) if fresh else -leads[i],
                 )
+
+            candidates.sort(key=order)
             p, xyz, idx = candidates[0]
             uid = self.hand_ids[idx] if idx < len(self.hand_ids) else None
             if uid != self.point_uid:
@@ -776,8 +785,12 @@ class Console:
             ahead = [
                 o
                 for o, n in zip(objects, most)
-                if sum(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17)) <= n
+                if (
+                    sum(pt.contains(o.box, p[k]) for k in (0, 5, 9, 17)) <= n
+                    or pt.behind(o, p)
+                )
                 and not (limb and pt.worn(o, limb[1]))
+                and pt.area(o.box) < depth.LARGE * size[0] * size[1]
             ]
             fits = None
             if guess or shown.any():
@@ -802,6 +815,7 @@ class Console:
                     size,
                     self.lens.params,
                     near,
+                    depth.sample(room, p[8], size, 2, 50),
                 )
                 fits = {o.id: v for o, *v in zip(ahead, chances, flat, near)}
             focus, pos = self.reacher.update(stamp, ahead, spots, size, shares, fits)

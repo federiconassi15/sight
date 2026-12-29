@@ -116,6 +116,23 @@ def reconcile(p, s, refined, quality):
     return p + weight[:, None] * (refined - p), np.where(recover, 0.34, s)
 
 
+def ahead(p, s):
+    """How far the index fingertip reaches past the others, in palm lengths.
+
+    People point with the other fingers half curled, which looks open to a finger
+    counter. The index finger that stands out tells pointing apart.
+    """
+    palm = max(1e-6, np.linalg.norm(p[9] - p[0]), np.linalg.norm(p[17] - p[5]))
+    length = np.linalg.norm(np.diff(p[5:9], axis=0), axis=1).sum()
+    if min(s[0], s[5], s[8]) < 0.28 or np.linalg.norm(p[8] - p[5]) < 0.95 * length:
+        return 0.0
+    reach = np.linalg.norm(p[[8, 12, 16, 20]] - p[0], axis=1) / palm
+    return float(reach[0] - reach[1:].max())
+
+
+STANDS_OUT = 0.4  # From here on a hand points. Other gestures hardly ever get there.
+
+
 def together(straight, odds):
     """Chances that four fingers are stretched, from the joints and from the picture."""
     if straight is None:
@@ -139,7 +156,6 @@ class Track:
     ray: object = None
     straight: object = None
     pointing: float = -1.0
-    reached: float = -1.0
     evidence: object = None
     reading: object = None
     pending: tuple = (None, 0.0)

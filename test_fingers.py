@@ -121,6 +121,34 @@ class FingerTests(unittest.TestCase):
         low, high = np.array(boxes[1]).reshape(2, 2)
         self.assertTrue((low < p.min(0)).all() and (high > p.max(0)).all())
 
+    def hand(self, *reach):
+        """Straight fingers side by side, by their length in palms."""
+        p = np.zeros((21, 2))
+        for k, length in enumerate(reach):
+            x = 30 * k - 45
+            p[5 + 4 * k : 9 + 4 * k] = [
+                (x, -100 - 100 * length * j / 3) for j in range(4)
+            ]
+        p[1:5] = [(-60, -20 * j) for j in range(1, 5)]
+        return p
+
+    def test_the_finger_that_stands_out_points(self):
+        sure = np.ones(21)
+        half_curled = digits.ahead(self.hand(1, 0.4, 0.4, 0.4), sure)
+        self.assertGreater(half_curled, digits.STANDS_OUT)
+        for other in ((0.95, 1, 0.95, 0.8), (1, 1.1, 0.2, 0.2), (0.2, 0.2, 0.2, 0.2)):
+            got = digits.ahead(self.hand(*other), sure)
+            self.assertLess(got, digits.STANDS_OUT, other)
+        self.assertEqual(digits.ahead(self.hand(1, 0.4, 0.4, 0.4), 0 * sure), 0)
+
+    def test_joints_and_picture_decide_together(self):
+        both = digits.together(np.array([0.9, 0.1, 0.1, 0.1]), np.array([4, -4, -4, 4]))
+        self.assertGreater(both[0], 0.9)
+        self.assertLess(both[1], 0.1)
+        self.assertTrue(0.3 < both[3] < 0.7)
+        alone = digits.together(None, np.array([4, -4, -4, -4]))
+        self.assertGreater(alone[0], 0.9)
+
 
 if __name__ == "__main__":
     unittest.main()

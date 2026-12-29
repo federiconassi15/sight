@@ -464,6 +464,7 @@ class Hands:
                 lone = single_digit(p, s, result.world.get(len(result)))
                 sign = name_sign(bits, lone)
             stretched = reaching(p, s, arms)
+            leading = digits.ahead(p, s) > digits.STANDS_OUT
             arm = attach(p, arms)
             # A hand on the hip or with a hidden index finger cannot point.
             unable = (
@@ -471,10 +472,10 @@ class Hands:
                 or result.behind[-1][8]
                 or (occluded[1] and not supported[1])
             )
-            if straight is None and stretched:
+            if straight is None and (stretched or leading):
                 straight = np.zeros(4)
-            if straight is not None and sign != "Middle finger":
-                if stretched:
+            if straight is not None and (sign != "Middle finger" or leading):
+                if stretched or leading:
                     # Fingers held together behind the index finger still point.
                     straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
                 if unable:

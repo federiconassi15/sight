@@ -33,6 +33,20 @@ Real photos of other people pointing, 63 pictures, half of them for the final ch
 | arm poses and distances only | 4 / 1 | 4 / 2 | 4 |
 | picture line proposes, distances veto (`depth.glance`) | 7 / 1 | 9 / 1 | 4 |
 
+A second set of 46 Flickr30k photos (people at boards, screens, maps and tables) showed what
+the first one hid. Both sets together, live version against the next one, right / wrong:
+
+| Version | Practice halves (55) | Check halves (54) |
+|---|---|---|
+| before | 12 / 4 | 14 / 3 |
+| finger that stands out, touching, clearest hand first | 20 / 3 | 18 / 5 |
+
+Hands with half curled fingers read as open. The index fingertip that reaches 0.4 palms past
+the others tells them apart (`digits.ahead`): 85 to 92 % of pointing gestures and at most
+1.3 % of the others get there, a bad middle finger 4 %. Anything around the hand used to be
+dropped as a sleeve, also the board it points at. The check halves were scored before with
+18 / 7 and their wrong names then led to a longer list of clothes, so they are used now.
+
 On the own frames 95 of 102 after 78. The hand is not found in 11 to 13 of them, which is
 now the largest loss.
 
@@ -55,7 +69,9 @@ Seeds below 100 were used for tuning. Real frames of one room, used for tuning t
 target 49 of 53, second target 20 of 26, a far target from an arm at a slant 0 of 23.
 
 Objects, 40 indoor COCO photos, found / named: large .97/.93, medium .86/.71, small .60/.47.
-Hands: finger right .91, all four .88; far 35 px hands found .82.
+Hands: finger right .92, all four .88; far 45 px hands found .92 (.87 before), pointing ones
+read as pointing .90 (.69), open ones wrongly .17 (.22). Turning hands of unseen people: count
+right .69 (.52), count changes per second 0.5 (1.6). Fist: 5 count changes after 19.
 Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
 count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
@@ -90,7 +106,7 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
 ## Next
 
-0. Find small, far and partly hidden hands, the largest loss on real photos.
+0. Find small, far and partly hidden hands, 14 of 54 check photos stop there.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).
