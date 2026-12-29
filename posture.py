@@ -6,6 +6,8 @@ of two distances. Many such poses are tried and weighed by the distance map and 
 direction of the finger. What most of the good poses aim at is the target.
 """
 
+import json
+
 import numpy as np
 
 import geometry
@@ -16,12 +18,14 @@ UPPER, FORE, HAND, TRUNK = 0.29, 0.26, 0.18, 0.5
 BY_EYE = 0.75  # How often people put the fingertip on the line from eye to target.
 OWN = 2.5  # Degrees by which people themselves miss.
 DEPTHS = 0.09  # Relative error of measured distances along the arm.
+LEVER = 0.5  # Share of the whole arm in the aim of people who do not aim by eye.
 FINGER = 12.0  # Degrees of error of the measured finger direction.
 
 _rng = np.random.default_rng(4)
 _noise = _rng.normal(size=(12, COUNT)).clip(-2.5, 2.5)
 _signs = np.where(_rng.uniform(size=(3, COUNT)) < 0.5, -1.0, 1.0)
-_style = (np.arange(COUNT) + 0.5) / COUNT
+# Half of the poses aim along the line of sight, the others along the finger.
+BY_SIGHT = np.arange(COUNT) % 2 == 0
 
 
 def tail(z):
@@ -40,7 +44,7 @@ def joint(before, sight, length, sign):
     return np.maximum(z, 0.05)[:, None] * sight, lack
 
 
-def poses(arm, limb, tip, ray, size, lens=None):
+def poses(arm, limb, tip, ray, size, lens=None, share=None):
     """Fingertips, directions and weights of likely poses, or None if unknown."""
     wrist, elbow, _, shoulder, trunk = arm[:5]
     if shoulder is None or limb.shoulder is None:
@@ -72,22 +76,35 @@ def poses(arm, limb, tip, ray, size, lens=None):
     # Arms are mostly stretched while pointing.
     whole = np.linalg.norm(c - a, axis=1) / ((UPPER + FORE) * scale)
     score += tail((1 - np.minimum(whole, 1)) / 0.15)
-    aim = finger.copy()
+    # A stretched arm is a longer and steadier pointer than the finger alone.
+    lever = d - a
+    lever /= np.linalg.norm(lever, axis=1, keepdims=True)
+    straight = np.clip((np.minimum(whole, 1) - 0.8) / 0.15, 0, 1)[:, None] * LEVER
+    aim = (1 - straight) * finger + straight * lever
+    aim /= np.linalg.norm(aim, axis=1, keepdims=True)
     if eye is not None:
         e = (z + scale * (0.1 * n[5] - 0.03))[:, None] * sight(eye)
         if limb.head is not None:
             score += tail(np.log(e[:, 2] / limb.head) / 0.08)
         line = d - e
         line /= np.linalg.norm(line, axis=1, keepdims=True)
-        by_eye = _style < BY_EYE
+        by_eye = BY_SIGHT
         aim[by_eye] = line[by_eye]
         # Nobody aims by eye with a finger that points somewhere else.
         apart = np.degrees(np.arccos(np.clip((finger * line).sum(1), -1, 1)))
         score += np.where(by_eye, tail(np.maximum(apart - 25, 0) / 12), 0)
+        share = BY_EYE if share is None else share
+        score += np.log(np.where(by_eye, share, 1 - share))
     aim = aim + np.radians(OWN) * n[6:9].T
     aim /= np.linalg.norm(aim, axis=1, keepdims=True)
     weight = np.exp(score - score.max())
     return d, aim, weight / weight.sum()
+
+
+def likeliest(weights, count=120):
+    """The few poses that matter, enough to find the exact spot quickly."""
+    top = np.argpartition(-weights, count)[:count]
+    return top, weights[top] / weights[top].sum()
 
 
 def middle(rays, weights):
@@ -100,3 +117,56 @@ def middle(rays, weights):
             break
         ray = near @ rays
     return ray / max(1e-9, np.linalg.norm(ray))
+
+
+class Style:
+    """Learn whether this person aims by eye or along the finger.
+
+    Every time a finger rests on something, one of the two explains better why. The
+    evidence adds up over days, and slowly fades in case somebody else takes over.
+    """
+
+    START = float(np.log(BY_EYE / (1 - BY_EYE)))
+
+    def __init__(self, path=None):
+        self.path, self.odds = path, self.START
+        self.key, self.since, self.done, self.values = None, 0.0, False, []
+        try:
+            self.odds = float(np.clip(json.loads(path.read_text())["odds"], -3, 3))
+        except (AttributeError, OSError, ValueError, KeyError, TypeError):
+            pass
+
+    @property
+    def share(self):
+        """Probability that the next gesture is aimed by eye."""
+        return float(np.clip(1 / (1 + np.exp(-self.odds)), 0.05, 0.95))
+
+    def evidence(self, weights, explains):
+        """How much better the scene is explained by aiming by eye."""
+        parts = [
+            (weights[m] @ explains[m]) / max(1e-9, weights[m].sum())
+            for m in (BY_SIGHT, ~BY_SIGHT)
+        ]
+        return float(np.log(max(1e-9, parts[0]) / max(1e-9, parts[1])))
+
+    def watch(self, stamp, key, value):
+        """Count every rest of the finger once. Returns True when it was counted."""
+        if key != self.key or self.values and stamp - self.last > 0.4:
+            self.key, self.since, self.done, self.values = key, stamp, False, []
+        self.last = stamp
+        self.values.append(value)
+        if self.done or key is None or stamp - self.since < 0.6:
+            return False
+        self.done = True
+        self.learn(float(np.median(self.values)))
+        return True
+
+    def learn(self, value):
+        self.odds = 0.985 * self.odds + float(np.clip(value, -1.5, 1.5))
+        self.odds = float(np.clip(self.odds, -3, 3))
+        if self.path is not None:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps({"odds": round(self.odds, 3)}))
+            except OSError:
+                pass  # Without a place to store it the next start begins anew.
