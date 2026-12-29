@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2 as cv
 import numpy as np
@@ -12,6 +13,8 @@ import vision
 from console import Console
 from display import Glide, Steady, side_width
 from scene import Item
+from test_sight import pose
+from vision import HandFrames
 
 SIZE = np.array([1280, 720])
 
@@ -36,6 +39,15 @@ class ViewTests(unittest.TestCase):
             last = shown.update(None, 2 + 0.04 * k)
         self.assertIsNone(last)
 
+    def test_restless_values_do_not_keep_an_old_one(self):
+        shown = Steady(delay=0.25, hold=0.7, value="old")
+        shown.update("old", 0)
+        seen = [shown.update("ab"[k % 2], 0.04 * k) for k in range(1, 75)]
+        self.assertNotIn("old", seen[45:])
+        self.assertLess(np.count_nonzero(np.array(seen[1:]) != seen[:-1]), 4)
+        gone = [shown.update((None, "x")[k % 2], 3 + 0.04 * k) for k in range(75)]
+        self.assertNotIn(seen[-1], gone[45:])
+
     def test_glide_calms_trembling_and_follows_moves(self):
         rng = np.random.default_rng(1)
         glide = Glide(1000)
@@ -45,6 +57,150 @@ class ViewTests(unittest.TestCase):
         for k in range(12):
             value = glide.update([800, 500], (100 + k) / 24)
         self.assertLess(np.linalg.norm(value - [800, 500]), 40)
+
+    def shown(self, ui, at=0.0, **data):
+        """What the panel says once everything has settled."""
+        told = {}
+        ui.view.panel = lambda out, flags, state: told.update(state)
+        for k in range(40):
+            ui.show(np.zeros((480, 640, 3), np.uint8), [], at + k * 0.04, **data)
+        return told
+
+    def test_distance_belongs_to_the_object_that_was_measured(self):
+        ui = Console(SimpleNamespace())
+        ui.aiming, ui.pointer = True, (np.zeros(2), np.ones(2), np.ones(3))
+        ui.focus, ui.away = Item(1, (9, 9, 99, 99), "cup", 0.9, 1), 2.0
+        self.assertEqual(self.shown(ui)["hint"], "about 2.0 m from the camera")
+        # On the screen nothing is measured.
+        ui.focus, ui.away = Item(2, (9, 9, 99, 99), "book", 0.9, 1), None
+        told = self.shown(ui, 2)
+        self.assertEqual((told["title"], told["hint"]), ("book", ""))
+        ui.pin, ui.aiming, ui.pointer = ui.focus, False, None
+        self.assertEqual(self.shown(ui, 4)["hint"], "Locked, C releases")
+
+    def test_unreadable_finger_is_explained(self):
+        ui = Console(SimpleNamespace())
+        ui.caption = "Show wrist and index finger clearly"
+        self.assertEqual(self.shown(ui)["hint"], ui.caption)
+        ui.caption = ""
+        self.assertEqual(self.shown(ui, 2)["hint"], "Point at something")
+
+    def test_setup_views_do_not_keep_an_old_target(self):
+        frame = np.zeros((480, 640, 3), np.uint8)
+        for view in ("lens", "editor"):
+            ui = Console(SimpleNamespace())
+            ui.focus = Item(1, (9, 9, 99, 99), "cup", 0.9, 1)
+            ui.pointer, ui.away = (np.zeros(2), np.ones(2), np.ones(3)), 2.0
+            if view == "lens":
+                ui.lens.active = True
+            else:
+                ui.editor = "screen"
+            for k in range(40):
+                ui.draw(frame, {}, "", 24, 1 + k * 0.04, 1 + k * 0.04)
+            ui.lens.active = False
+            self.assertEqual(ui.view.answer.value[0], None, view)
+
+    def test_screen_aim_outside_the_picture_has_no_target_mark(self):
+        ui = Console(SimpleNamespace())
+        ui.aiming, ui.caption = True, "Pointing outside the video"
+        ui.pointer = np.array([300.0, 200.0]), np.array([900.0, 200.0]), np.ones(3)
+        told = self.shown(ui)
+        self.assertEqual((told["title"], told["hint"]), (None, ui.caption))
+        im = np.zeros((480, 640, 3), np.uint8)
+        for k in range(20):
+            im[:] = 0
+            ui.view.pointer(im, ui.pointer, None, k * 0.04)
+        self.assertEqual(im[185:195, 600:].max(), 0)
+
+    def lines(self, ui, status="", now=1.0, data=None):
+        """Small text under the switches for one frame."""
+        told = {}
+        ui.view.panel = lambda out, flags, state: told.update(state)
+        ui.view.key = None
+        ui.draw(np.zeros((480, 640, 3), np.uint8), data or {}, status, 24, now, now)
+        return list(told["lines"])
+
+    def test_setup_instructions_are_readable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ui = Console(SimpleNamespace())
+            with patch("console.pt.HOME", Path(folder)):
+                ui.key(ord("l"))
+            self.assertIn("L cancels", self.lines(ui))
+
+    def test_calibration_keeps_showing_hands_and_speed(self):
+        ui = Console(SimpleNamespace())
+        ui.key(ord("p"))
+        p, s = pose(3)
+        hands = [(p + 200, s, (False, True, True, True, False))]
+        told = {}
+        ui.view.panel = lambda out, flags, state: told.update(state)
+        frame = np.zeros((480, 640, 3), np.uint8)
+        ui.draw(frame, {"hands": hands}, "", 24, 1.0, 1.0)
+        self.assertEqual(told["hands"]["Right"][0], 3)
+        self.assertEqual(told["fps"], 24)
+
+    def test_error_details_stay_still(self):
+        """Only what is broken is named, not timings that change with every frame."""
+        ui = Console(SimpleNamespace())
+        told = [
+            self.lines(ui, f"Camera 24 fps   1 hands {k}ms   2 body ERROR - see it", k)
+            for k in range(3)
+        ]
+        self.assertEqual(told, [["2 body ERROR - see it"]] * 3)
+
+    def test_timings_can_be_read(self):
+        ui = Console(SimpleNamespace())
+        ui.stats = True
+        told = [self.lines(ui, f"{k} ms", 1 + 0.04 * k)[0] for k in range(50)]
+        self.assertLess(len(set(told)), 6)
+        ui.stats = False
+        self.assertEqual(self.lines(ui, "9 ms", 4), [])
+        ui.stats = True
+        self.assertEqual(self.lines(ui, "8 ms", 4.1), ["8 ms"])
+
+    def test_repeated_message_is_shown_again(self):
+        ui = Console(SimpleNamespace())
+        for now in (1, 9):
+            ui.message = "No target"
+            self.assertEqual(self.lines(ui, now=now), ["No target"])
+            self.assertEqual(self.lines(ui, now=now + 5), [])
+
+    def test_hands_without_a_body_do_not_change_sides(self):
+        view = Console(SimpleNamespace()).view
+        a, b = pose(5), pose(1)
+        for p, _ in (a, b):
+            p += 200
+        b[0][:, 0] += 300
+        one = [(True,) * 5, (False, True, False, False, False)]
+        for k in range(40):
+            hands = HandFrames()
+            hands[:] = (*a, one[0]), (*b, one[1])
+            hands.ids, hands.signs = [1, 2], ["Open", ""]
+            if k % 2:
+                hands[:] = hands[::-1]
+                hands.ids, hands.signs = [2, 1], ["", "Open"]
+            told = view.fingers(hands, None, k * 0.04)
+            # The right hand of someone who faces the camera is on the left.
+            self.assertEqual((told["Right"][0], told["Left"][0]), (5, 1))
+
+    def test_second_hand_does_not_blink(self):
+        """One missed reading must not switch off the skeleton of one of two hands."""
+        ui = Console(SimpleNamespace())
+        a, b = pose(5), pose(2)
+        a[0][:] += 150
+        b[0][:] += [450, 150]
+        lit = []
+        for k in range(12):
+            im = np.zeros((480, 640, 3), np.uint8)
+            hands = [(*a, None), (*b, None)][: 1 if k in (6, 7) else 2]
+            ui.view.people(im, {"hands": hands}, [True] * 6, 1 + k * 0.04)
+            lit.append(im[:, 330:].any())
+        self.assertTrue(all(lit))
+        for k in range(12, 40):
+            im = np.zeros((480, 640, 3), np.uint8)
+            ui.view.people(im, {"hands": [(*a, None)]}, [True] * 6, 1 + k * 0.04)
+        self.assertFalse(im[:, 330:].any())
+        self.assertTrue(im[:, :330].any())
 
     def test_layout_never_shifts(self):
         ui = Console(SimpleNamespace())
@@ -124,6 +280,17 @@ class PostureTests(unittest.TestCase):
         metric = np.array([0.5, 0.0, 2.4]), np.array([0.6, 0.15, 0.78])
         focus, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)
         self.assertIsNone(focus)
+        self.assertGreater(pos[0], 920)
+
+    def test_shoulder_can_vanish_after_the_map_was_made(self):
+        ui = Console(SimpleNamespace())
+        ui.depth.available = True
+        arm = list(self.arm())
+        arm[3] = None
+        ui.map = np.full((216, 384), 3.0), {None: 2.4}, []
+        p = np.linspace(arm[0], [920, 345], 21)
+        metric = np.array([0.5, 0.0, 2.4]), np.array([0.6, 0.15, 0.78])
+        _, pos = ui.reach([], p, metric, metric[1], (Limb(), arm), SIZE, 1.0)
         self.assertGreater(pos[0], 920)
 
     def test_fit_prefers_what_the_poses_hit(self):

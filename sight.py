@@ -135,6 +135,14 @@ class Worker(threading.Thread):
             self.latest = (0, [], "ERROR - see terminal")
 
 
+def show(im, before, resize=True):
+    """Put a picture into the window, and give both the same proportions."""
+    cv.imshow("Sight", im)
+    if resize and im.shape != before:
+        cv.resizeWindow("Sight", 1120, round(1120 * im.shape[0] / im.shape[1]))
+    return im.shape
+
+
 def main(args):
     cv.setNumThreads(1)
     if args.check:
@@ -155,7 +163,10 @@ def main(args):
         ):
             raise SystemExit("Cannot save image")
         return
-    cv.namedWindow("Sight", cv.WINDOW_NORMAL | cv.WINDOW_KEEPRATIO)
+    # The expanded Qt window opens a menu on right click, which stops the picture.
+    cv.namedWindow(
+        "Sight", cv.WINDOW_NORMAL | cv.WINDOW_KEEPRATIO | cv.WINDOW_GUI_NORMAL
+    )
     cv.resizeWindow("Sight", 1120, 630)
     # Networks on separate CPU cores need no turns.
     args.pace = Pace(args) if gpu.use_gpu(args) else None
@@ -176,6 +187,7 @@ def main(args):
     motion_until = 0
     full = restart = False
     waiting = False
+    shape = None
     try:
         while True:
             now = monotonic()
@@ -222,9 +234,7 @@ def main(args):
                                 and "ERROR" not in w.latest[2]
                             )
                             ts, items, state = w.latest
-                            if not ui.flags[i]:
-                                state = "off"
-                            elif ts and (
+                            fresh = ts and (
                                 now - ts
                                 < (
                                     min(0.16, args.expire)
@@ -236,7 +246,13 @@ def main(args):
                                     and now - w.finished < args.expire
                                     and now - ts < (0.35 if args.moving else 0.8)
                                 )
-                            ):
+                            )
+                            if not ui.flags[i]:
+                                state = "off"
+                            elif ts and not fresh:
+                                state = "lag"
+                            # A hidden body still tells left from right.
+                            if fresh and (ui.flags[i] or w.kind == "body"):
                                 data[w.kind] = items
                                 if w.kind == "body":
                                     data["body_stamp"] = ts
@@ -244,8 +260,6 @@ def main(args):
                                     data["hand_stamp"] = ts
                                 if i == 2:
                                     object_stamp = ts
-                            elif ts:
-                                state = "lag"
                         else:
                             state = "off"
                         if ui.stats and ui.flags[i] and w.rate and ts:
@@ -269,7 +283,7 @@ def main(args):
                     im = ui.draw(
                         frame, data, "   ".join(status), fps, object_stamp, now
                     )
-                    cv.imshow("Sight", im)
+                    shape = show(im, shape, not full)
                     beat(b"+" if well else b".", now)
                     if now >= ui.next_layout:
                         ui.locate(
@@ -278,7 +292,7 @@ def main(args):
             elif not waiting:
                 ui.frame = None
                 waiting = True
-                im = np.zeros((720, 1280, 3), np.uint8)
+                im = np.zeros(shape or (720, 1600, 3), np.uint8)
                 tag(
                     im,
                     40,
@@ -286,7 +300,7 @@ def main(args):
                     "Waiting for camera   /   reconnecting   /   Q to quit",
                     scale=0.9,
                 )
-                cv.imshow("Sight", im)
+                shape = show(im, shape, not full)
             if waiting:
                 beat(b"c", now)
             if ui.update.result:

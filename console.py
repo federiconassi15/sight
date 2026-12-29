@@ -16,7 +16,7 @@ import people
 import pointing as pt
 import posture
 from aim import Aim
-from display import LABELS, UNKNOWN, View, boxes, side_width
+from display import LABELS, UNKNOWN, View, boxes, inside, side_width
 from motion import Motion
 from overlay import CYAN, GOLD, INK, MINT, tag
 from palms import attach, palm_span
@@ -46,6 +46,7 @@ class Console:
         self.caption = ""
         self.note = ""
         self.changed = 0
+        self.details = None
         camera = str(getattr(args, "camera", "auto"))
         key = sha256(camera.encode()).hexdigest()[:16]
         self.camera_key = key
@@ -102,6 +103,7 @@ class Console:
         self.faces = people.Faces(self.accelerated)
         self.motion = Motion()
         self.face_since = 0
+        self.portraits = float("-inf"), []
         self.message = ""
         self.focus = self.frame = None
 
@@ -782,7 +784,9 @@ class Console:
             self.map = result[1]
             self.map_time = result[0]
             self.reference = None
-        if hands and self.flags[2] and self.flags[3] and self.depth.available:
+        # Without targets the line still needs the room.
+        needed = self.flags[3] and (self.flags[2] or self.aiming)
+        if hands and needed and self.depth.available:
             wait = 0.5 if self.aiming and not self.on_screen else 2.0
             if self.aiming and (
                 self.pending or self.map and self.point_uid not in self.map[1]
@@ -839,23 +843,31 @@ class Console:
             return
         self.identity.start(0.12 if not self.hot else 0.3, self.faces, frame)
         result = self.identity.result
-        if not result or result[0] < self.face_since or now - result[0] > 0.32:
+        if result and result[1]:
+            self.portraits = result
+        # One missed face or a slow scan must not make the marks blink.
+        when, faces = self.portraits
+        if when < self.face_since or now - when > 0.65:
             return
-        when, faces = result
+        fresh = result is self.portraits and now - when <= 0.32
         for (x, y, w, h), vector in faces:
             cv.rectangle(im, (x, y), (x + w, y + h), CYAN, 1)
             tag(im, x, max(0, y - 23), self.gallery.match(vector), CYAN, INK)
-            if len(faces) == 1 and min(w, h) >= 80:
+            if fresh and len(faces) == 1 and min(w, h) >= 80:
                 self.enroll = (when, vector)
 
     def draw(self, frame, data, status, fps, stamp, now):
         self.frame = frame
+        if self.editor is not None or self.lens.active:
+            self.focus = self.pointer = self.away = None
+            self.caption = ""
         if self.editor is not None:
             tip = "mm   Width Height CameraX CameraY TipDistance Eye(left/right)"
             view = frame.copy()
             tag(view, 10, 140, tip)
             tag(view, 10, 170, self.input_text + "_", INK, MINT)
-            return self.show(view, ["Typing", "Enter saves, Esc cancels"], now)
+            lines = ["Typing", "Enter saves, Esc cancels"]
+            return self.show(view, lines, now, fps=fps)
         self.arm_poses = (
             data.get("body", [])
             if abs(data.get("body_stamp", now) - data.get("hand_stamp", now))
@@ -863,7 +875,7 @@ class Console:
             else []
         )
         if self.lens.active:
-            return self.show(frame.copy(), [self.message], now)
+            return self.show(frame.copy(), self.message.split("   "), now, fps=fps)
         self.caption = ""
         data = dict(data)
         world = getattr(data.get("hands"), "world", {})
@@ -890,6 +902,7 @@ class Console:
                     (self.hand_stamp, self.hand_ids[0], self.open_pose)
                 )
         if self.aim.samples is not None:
+            self.pointer = self.away = None
             im = frame.copy()
             self.point(im, data.get("hands", []), world, now)
             info = "Space on green   Backspace repeats   P cancels"
@@ -900,7 +913,9 @@ class Console:
                 and now - self.changed < 1.6
             ):
                 info = self.message
-            return self.show(im, info.split("   "), now)
+            self.caption = self.caption or "Aim at the marker"
+            hands, body = data.get("hands", []), data.get("body")
+            return self.show(im, info.split("   "), now, hands, body, fps)
 
         items = self.scene.update(data.get("objects", []), stamp)
         when, instances = getattr(self.args, "instances", (0, []))
@@ -929,32 +944,39 @@ class Console:
         if self.note != self.message:
             self.changed = now
             self.note = self.message
-        lines = []
-        if self.message and now - self.changed < 4:
-            lines += self.message.split("   ")
+        if now - self.changed >= 4:
+            # The same words can be said again later.
+            self.message = self.note = ""
+        lines = self.message.split("   ") if self.message else []
         for job in (self.identity, self.mask, self.update, self.range):
             if job.error and (job is not self.identity or self.flags[4]):
                 lines.append(job.error)
-        loud = bool(lines) or "ERROR" in status
-        if self.stats or "ERROR" in status:
+        details = status.split("   ")
+        broken = [line for line in details if "ERROR" in line]
+        loud = bool(lines or broken)
+        if not self.stats:
             # Technical details only on request or when something is broken.
-            lines += status.split("   ")
+            self.details = None
+            lines += broken
+        else:
+            if self.details is None or now - self.details[0] >= 0.5:
+                self.details = now, details
+            lines += self.details[1]
         return self.show(im, lines, now, hands, data.get("body"), fps, loud)
 
     def show(self, im, lines, now, hands=(), body=None, fps=None, loud=True):
         """Put the picture and the panel together."""
         focus, pointer = self.focus, self.pointer
-        title = None
+        title, hint = None, self.caption or "Point at something"
         if focus is not None:
             title = focus.name
-        elif pointer is not None and pointer[1] is not None:
+            hint = "Locked, C releases" if focus is self.pin else ""
+        elif pointer is not None and inside(im, pointer[1]):
             title = UNKNOWN
         state = {
             "fps": fps,
             "title": title,
-            "hint": ("" if focus is not None else self.caption)
-            if self.aiming
-            else "Point at something",
+            "hint": hint,
             "away": self.away and round(float(self.away), 1),
             "hands": self.view.fingers(hands, body, now),
             "lines": [line for line in lines if line],
