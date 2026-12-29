@@ -62,6 +62,9 @@ def scores(q, profile=None):
 
 
 PALM = np.array([0, 5, 9, 13, 17])
+MEMORY = 0.1  # Seconds over which finger evidence adds up.
+LIMIT = 4.0  # One frame counts no more than this, in log odds.
+CLEAR = 0.8  # Log odds that a finger needs before the reading changes.
 
 
 def transport(old, new, visible):
@@ -125,6 +128,32 @@ class Track:
     ray: object = None
     straight: object = None
     pointing: float = -1.0
+    evidence: object = None
+    reading: object = None
+
+    def read(self, odds, now):
+        """Fingers that are open, from the log odds of the last few frames.
+
+        A finger changes only on clear evidence. While any finger is in between, the
+        previous reading stays, so opening a hand does not count through 2, 3 and 4.
+        """
+        last, value = self.evidence or (-1, None)
+        dt = now - last
+        if odds is not None:
+            fresh = np.clip(np.asarray(odds, float), -LIMIT, LIMIT)
+            if value is None or not 0 < dt < 0.3:
+                value, self.reading = fresh, None
+            else:
+                value = value + (1 - np.exp(-dt / MEMORY)) * (fresh - value)
+            self.evidence = now, value
+        elif value is None or dt > 0.3:
+            return None
+        sure = abs(value) > CLEAR
+        if sure.all():
+            self.reading = tuple(bool(v > 0) for v in value)
+        elif self.reading is None and abs(value).min() > 0.25 * CLEAR:
+            return tuple(bool(v > 0) for v in value)
+        return self.reading
 
     def points(self, straight, now):
         """Steady decision whether only the index finger is stretched out."""

@@ -187,6 +187,8 @@ class Palms:
                 continue
             if any(same_hand(moved, old) for old, *_ in results):
                 continue
+            # The old picture is no new evidence about the fingers.
+            extra = extra and (*extra[:2], None)
             results.append((moved, np.full(21, COASTING), xyz, label, extra))
             return
 
