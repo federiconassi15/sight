@@ -4,11 +4,15 @@ The detector knows 4585 tags, among them verbs, moods, places and jobs. Removing
 inside the network lets the best real thing win instead of hiding the box afterwards.
 """
 
+import hashlib
 from pathlib import Path
 
 THINGS = frozenset(
     Path(__file__).with_name("things.txt").read_text(encoding="utf-8").split("\n")
 ) - {""}
+# Networks are built for one word list, so a changed list gets a new file.
+LIST = hashlib.sha256("\n".join(sorted(THINGS)).encode()).hexdigest()[:8]
+CAREFUL = f"careful-names-{LIST}.onnx"
 # Plain words for rare tags.
 PLAIN = {
     "caldron": "cauldron",

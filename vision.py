@@ -590,13 +590,15 @@ def hand_pipeline(predict, accelerated, args):
 def load(kind, args):
     accelerated = gpu.use_gpu(args)
     if kind == "objects":
+        import naming
         from targets import Dual
     if kind == "objects" and accelerated:
         if args.weights and args.weights != "yoloe-26s-seg-pf.pt":
             raise ValueError("GPU plans require the built-in YOLOE weights")
         if args.size not in (None, 512, 640):
             raise ValueError("GPU sizes are 512 or 640")
-        return Objects(Dual(gpu.object_predictor(args), args, True), args)
+        look = Dual(gpu.object_predictor(args), args, True)
+        return Objects(look, args, naming.load(True))
     if kind == "objects":
         import torch
         from ultralytics import YOLOE
@@ -611,24 +613,24 @@ def load(kind, args):
             mute(model.model)
         print("Objects on", device, flush=True)
 
-        def detect(frame):
+        def detect(frame, least=None):
             output = model.predict(
                 frame,
                 device=device,
                 verbose=False,
-                conf=args.conf,
+                conf=args.conf if least is None else least,
                 imgsz=640
                 if getattr(args, "detail", False)
                 else args.size or (384 if device == "cpu" else 512),
                 quantize=16 if device != "cpu" else None,
-                max_det=40,
+                max_det=40 if least is None else 120,
             )[0]
             return [
                 (tuple(map(int, row[:4])), output.names[int(row[-1])], float(row[-2]))
                 for row in output.boxes.data.cpu().numpy()
             ]
 
-        return Objects(Dual(detect, args, False), args)
+        return Objects(Dual(detect, args, False), args, naming.load(False))
     if accelerated:
         predict = pose_adapter(gpu.pose_models(kind), 3 if kind == "body" else 2)
         if kind == "body":

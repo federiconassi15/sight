@@ -12,6 +12,7 @@ from fingers import view
 
 ROOT = Path.home() / ".cache" / "sight"
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+HUB = "https://huggingface.co/onnx-community/siglip2-base-patch32-256-ONNX/"
 PALM = "palm_detection_mediapipe_2023feb.onnx"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
@@ -28,6 +29,19 @@ MODELS = {
     "yolo26s-seg.pt": (
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-seg.pt",
         "3da1d83e31caec96f9300eb4064f4f62882c133c7c264d63dfe61a7c197837a4",
+    ),
+    "yolo26l.pt": (
+        "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26l.pt",
+        "9fe3c544f2b19bebad7ea41e76d7ad3d88b7c2f10d11d24430c5311f6b32db26",
+    ),
+    "yoloe-26l-seg-pf.pt": (
+        "https://github.com/ultralytics/assets/releases/download/v8.4.0/yoloe-26l-seg-pf.pt",
+        "8b0ff5ecfd5baa0ebed509efb00aacff52faae2f6770e7ffa2a223231b9653c0",
+    ),
+    "siglip2-b32-256.onnx": (
+        HUB
+        + "resolve/7efccb86b5b6601bfe9e14326e1c11b40b68d44c/onnx/vision_model_fp16.onnx",
+        "44fcd984cf4ac4baba5b4776192c0b141a120c6981df49732c681d4fe8ddc718",
     ),
     "yolo26s-depth.pt": (
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-depth.pt",
@@ -59,7 +73,7 @@ def setup():
             with tempfile.TemporaryDirectory(dir=ROOT) as folder:
                 tmp = Path(folder) / name
                 with urlopen(url, timeout=60) as response:
-                    tmp.write_bytes(response.read(64000000))
+                    tmp.write_bytes(response.read(256000000))
                 if hashlib.sha256(tmp.read_bytes()).hexdigest() != digest:
                     raise ValueError("checksum mismatch")
                 tmp.replace(path)
@@ -91,6 +105,31 @@ def export(pt, side):
             temp.with_suffix(".onnx").replace(pt.with_suffix(".onnx"))
         else:
             print(f"Could not prepare {pt.name}. Continuing without it.")
+
+
+def open_names(pt):
+    """The larger open detector as one graph that only knows things.txt."""
+    import subprocess
+    import sys
+
+    from vocabulary import CAREFUL
+
+    if (ROOT / CAREFUL).exists() or not pt.is_file():
+        return
+    with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+        temp = Path(folder) / CAREFUL
+        cmd = [sys.executable, "prepare_gpu.py", "open", str(pt), str(temp)]
+        done = subprocess.run(cmd, cwd=Path(__file__).parent, check=False)
+        if done.returncode == 0 and temp.exists():
+            words = temp.with_suffix(".json")
+            words.replace(ROOT / words.name)
+            temp.replace(ROOT / CAREFUL)
+        else:
+            print("Could not prepare the careful names. Continuing without them.")
+            return
+    for old in ROOT.glob("careful-names-*"):
+        if old.stem != Path(CAREFUL).stem:
+            old.unlink()
 
 
 def session(name, threads=1):
@@ -368,5 +407,10 @@ class Face:
 
 if __name__ == "__main__":
     setup()
-    for name, side in (("yolo26s-seg.pt", 640), ("yolo26s-depth.pt", 384)):
+    for name, side in (
+        ("yolo26s-seg.pt", 640),
+        ("yolo26s-depth.pt", 384),
+        ("yolo26l.pt", 640),
+    ):
         export(ROOT / name, side)
+    open_names(ROOT / "yoloe-26l-seg-pf.pt")
