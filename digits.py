@@ -62,9 +62,10 @@ def scores(q, profile=None):
 
 
 PALM = np.array([0, 5, 9, 13, 17])
-MEMORY = 0.1  # Seconds over which finger evidence adds up.
+MEMORY = 0.065  # Seconds over which finger evidence adds up.
 LIMIT = 4.0  # One frame counts no more than this, in log odds.
-CLEAR = 0.8  # Log odds that a finger needs before the reading changes.
+CLEAR = 1.3  # Log odds that a finger needs before the reading changes.
+SETTLE = 0.1  # Seconds a change waits for the fingers that are still undecided.
 
 
 def transport(old, new, visible):
@@ -128,14 +129,16 @@ class Track:
     ray: object = None
     straight: object = None
     pointing: float = -1.0
+    reached: float = -1.0
     evidence: object = None
     reading: object = None
+    pending: tuple = (None, 0.0)
 
     def read(self, odds, now):
         """Fingers that are open, from the log odds of the last few frames.
 
         A finger changes only on clear evidence. While any finger is in between, the
-        previous reading stays, so opening a hand does not count through 2, 3 and 4.
+        change waits a moment, so opening a hand does not count through 2, 3 and 4.
         """
         last, value = self.evidence or (-1, None)
         dt = now - last
@@ -148,11 +151,15 @@ class Track:
             self.evidence = now, value
         elif value is None or dt > 0.3:
             return None
-        sure = abs(value) > CLEAR
-        if sure.all():
-            self.reading = tuple(bool(v > 0) for v in value)
-        elif self.reading is None and abs(value).min() > 0.25 * CLEAR:
-            return tuple(bool(v > 0) for v in value)
+        clear, open_ = abs(value) > CLEAR, value > 0
+        if self.reading is None:
+            self.reading = tuple(map(bool, open_))
+        # An undecided finger stays as it was.
+        found = tuple(map(bool, np.where(clear, open_, self.reading)))
+        if found != self.pending[0]:
+            self.pending = found, now
+        if clear.all() or now - self.pending[1] > SETTLE:
+            self.reading = found
         return self.reading
 
     def points(self, straight, now):

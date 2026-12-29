@@ -3,6 +3,7 @@ __pycache__/
 *.pt
 *.engine
 *.onnx
+!fingers.onnx
 *.jpg
 *.mp4
 .ruff_cache/

@@ -253,6 +253,8 @@ class HandPipeline:
                     self.model = World(self.accelerated)
                 if self.palms is None:
                     self.palms = Palms(self.accelerated)
+                    second = getattr(self.predict, "model", None)
+                    self.palms.pose = getattr(second, "pose_model", None)
                 fresh = [
                     hand
                     for hand in self.palms.run(frame, self.model, self.arms())
@@ -294,7 +296,9 @@ class HandPipeline:
                     xyz = self.model(frame, p)
                     label = self.model.label
                     extra = (
-                        getattr(self.model, "extra", None) if xyz is not None else None
+                        getattr(self.model, "extra", None)
+                        if xyz is not None
+                        else self.model.picture(frame, p)
                     )
                     if xyz is not None and self.model.confidence > 0.85:
                         poses[index] = digits.reconcile(
@@ -469,7 +473,12 @@ class Hands:
             )
             if straight is None and stretched:
                 straight = np.zeros(4)
-            if straight is not None and sign != "Middle finger":
+            if stretched:
+                track.reached = now
+            # The reader is steady by itself. Only a hand seen from its edge at the end
+            # of a stretched arm needs the longer memory for pointing.
+            sure = reading is not None and now - track.reached > 0.6
+            if straight is not None and sign != "Middle finger" and not sure:
                 if stretched:
                     # Fingers held together behind the index finger still point.
                     straight = np.r_[max(straight[0], 0.8), 0.0, 0.0, 0.0]
@@ -477,7 +486,7 @@ class Hands:
                     straight = np.r_[0.0, straight[1:]]
                 if track.points(straight, now):
                     sign = "Pointing"
-                    if bits is not None and stretched:
+                    if bits is not None and (stretched or reading is not None):
                         bits = (bits[0], True, False, False, False)
                 elif sign == "Pointing" and straight[0] < 0.5:
                     sign = gesture(bits)

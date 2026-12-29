@@ -254,6 +254,11 @@ class World:
         )
         return tensor, rotation, local, center, scale
 
+    def picture(self, frame, p):
+        """Evidence for the finger reader when only the second model has joints."""
+        data = self.crop(frame, p) if self.fingers is not None else None
+        return data and (None, None, view(data[0]))
+
     def __call__(self, frame, p, initial=False, turn=0.0, zoom=1.0):
         data = self.crop(
             frame,
@@ -310,7 +315,7 @@ class World:
             ray[:2] = ray[:2] @ rotation
             seen = None
             if self.fingers is not None:
-                seen = view(tensor, raw, conf.item(), side.item(), world)
+                seen = view(tensor, (raw, conf.item(), side.item(), world))
             self.extra = ray, straight, seen
         xyz = world.reshape(-1, 3).copy()
         xyz[:, :2] = xyz[:, :2] @ rotation

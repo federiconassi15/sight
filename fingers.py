@@ -13,17 +13,22 @@ from hand3d import inputs
 
 FILE = Path(__file__).with_name("fingers.onnx")
 SIDE = 96
+COUNT = 131
 
 
-def view(tensor, raw, confidence, side, world):
-    """What the network needs from one 224 px crop, kept until the crop is chosen."""
+def view(tensor, joints=None):
+    """What the network needs from one 224 px crop, kept until the crop is chosen.
+
+    Joints are the four outputs of the joint model, or None when it was not sure.
+    """
     crop = tensor[0]
     if crop.dtype == np.uint8:
         crop = crop[:, :, ::-1]
     else:
         crop = np.clip(crop * 255, 0, 255).astype(np.uint8)
-    joints = inputs(raw, confidence, side, world).astype(np.float32)
-    return crop, joints
+    # The network replaces zeros by an average hand and reads the picture alone.
+    joints = np.zeros(COUNT) if joints is None else inputs(*joints)
+    return crop, joints.astype(np.float32)
 
 
 class Fingers:

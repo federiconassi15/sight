@@ -88,6 +88,8 @@ class Models(unittest.TestCase):
             def __call__(self, *args):
                 return None
 
+            picture = __call__
+
         h.model = Blank()
         with patch("pathlib.Path.is_file", return_value=True):
             self.assertEqual(len(h(self.frame)), 2)
