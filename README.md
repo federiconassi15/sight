@@ -130,7 +130,8 @@ flowchart LR
 
 1. **One camera cannot see depth**, so Sight tries 600 arm poses that match the picture, the proportions of a body and the distance map.
 2. **Most people aim with their eye.** They put the fingertip on the line between eye and target. Following the finger itself lands too high. Some do aim along the finger, and Sight learns which one you are.
-3. **Every pose votes** for the objects it hits, and the votes add up over a moment. That is why the answer stays calm instead of flickering.
+3. **People look at what they point at.** A small network sees where you look, and that breaks ties between neighbors. Looking at the screen changes nothing.
+4. **Every pose votes** for the objects it hits, and the votes add up over a moment. That is why the answer stays calm instead of flickering.
 
 ## Honest scores
 
@@ -138,9 +139,10 @@ No cherry-picking. These are the current numbers and the marks they still have t
 
 | | Now | Goal |
 |:---|:---:|:---:|
-| Right object while pointing, photos of strangers in streets, crowds and classrooms | 33 % (18 of 54) | 95 % |
+| Right object while pointing, photos of strangers in streets, crowds and classrooms | 43 % (23 of 54) | 95 % |
 | A pointing hand is seen as pointing, small hands in room photos | 90 % | 95 % |
 | The same in simulated rooms | 73 % | 95 % |
+| Hands found on photos of ordinary people | 82 % | 98 % |
 | Something held up with the other hand, simulated | 87 % | 95 % |
 | A phone on top of the drawers, simulated | 58 % | 95 % |
 | Names something although you point out of the picture, simulated | 11 % | 0 % |
@@ -162,6 +164,6 @@ Sight updates itself when it starts, and goes back to the last version that work
 | [Accuracy loop](loop/STATE.md) | Pass marks, scores of every round, known limits |
 | [things.txt](things.txt) | The words Sight may use for objects |
 
-**Standing on** [OpenCV Zoo](https://github.com/opencv/opencv_zoo) · [RTMLib](https://github.com/Tau-J/rtmlib) · [Ultralytics](https://github.com/ultralytics/ultralytics) · [One Euro Filter](https://github.com/Casiez/OneEuroFilter) · [FreiHAND](https://lmb.informatik.uni-freiburg.de/projects/freihand/). Their licenses apply to their models and data, and FreiHAND is for research and non-commercial use.
+**Standing on** [Gaze-LLE](https://github.com/fkryan/gazelle) and [gazelle-dinov3](https://github.com/PINTO0309/gazelle-dinov3) · [OpenCV Zoo](https://github.com/opencv/opencv_zoo) · [RTMLib](https://github.com/Tau-J/rtmlib) · [Ultralytics](https://github.com/ultralytics/ultralytics) · [One Euro Filter](https://github.com/Casiez/OneEuroFilter) · [FreiHAND](https://lmb.informatik.uni-freiburg.de/projects/freihand/). Their licenses apply to their models and data, and FreiHAND is for research and non-commercial use.
 
 <div align="center"><sub>Face ID is a toy. Never use it to unlock anything.</sub></div>
