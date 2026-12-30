@@ -4,10 +4,14 @@ import os
 import subprocess
 import threading
 import traceback
+from collections import deque
 from pathlib import Path
 from time import monotonic
 
 import cv2 as cv
+import numpy as np
+
+from sharp import Sharp
 
 
 class Job:
@@ -41,7 +45,7 @@ class Job:
         self.thread.start()
 
 
-def negotiate(cap, fps):
+def negotiate(cap, fps, large=False):
     # Ask the driver for discrete modes, prefer resolution once target rate is met.
     cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
 
@@ -56,7 +60,10 @@ def negotiate(cap, fps):
         )
 
     choices = []
-    for width, height in [(1280, 720), (960, 540), (848, 480), (640, 480), (640, 360)]:
+    sizes = [(1280, 720), (960, 540), (848, 480), (640, 480), (640, 360)]
+    if large:
+        sizes.insert(0, (1920, 1080))
+    for width, height in sizes:
         for rate in dict.fromkeys([fps, 60, 90, 120, 30]):
             actual, w, h = mode(width, height, rate)
             if actual >= fps and w >= 640:
@@ -67,6 +74,10 @@ def negotiate(cap, fps):
         mode(*max(choices)[2:])
     else:
         mode(1280, 720, fps)
+
+
+TRIAL = 45  # Pictures after which it is clear how long one takes.
+SLOW = 0.026  # Seconds to unpack one. Longer would cost pictures at 30 per second.
 
 
 def tune(cap):
@@ -82,14 +93,14 @@ def tune(cap):
     return before
 
 
-def open_camera(source, fps):
+def open_camera(source, fps, large=False):
     devices = [source] if source != "auto" else sorted(Path("/dev").glob("video*"))
     for dev in map(str, devices):
         cap = cv.VideoCapture(int(dev) if dev.isdigit() else dev)
         if cap.isOpened():
             cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
             if dev.isdigit() or dev.startswith("/dev/"):
-                negotiate(cap, fps)
+                negotiate(cap, fps, large)
             if cap.read()[0]:
                 print(
                     "Sight camera",
@@ -108,11 +119,24 @@ class Camera(threading.Thread):
         self.source, self.fps = source, fps
         self.latest = None
         self.rate = 0
+        self.sharp = Sharp()
+        self.large = True  # Until it turns out to take too long.
         self.stop = threading.Event()
+
+    def take(self, cap):
+        """Next picture, its size reduced, and the time that took."""
+        if not cap.grab():
+            return None, 0.0
+        began = monotonic()
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return None, 0.0
+        frame = self.sharp.shrink(frame)
+        return frame, monotonic() - began
 
     def run(self):
         while not self.stop.is_set():
-            cap = open_camera(self.source, self.fps)
+            cap = open_camera(self.source, self.fps, self.large)
             if cap:
                 restore = (
                     tune(cap)
@@ -133,12 +157,20 @@ class Camera(threading.Thread):
                 )
                 start = monotonic()
                 count = 0
+                costs = deque(maxlen=TRIAL)
                 try:
                     while not self.stop.is_set():
-                        ok, frame = cap.read()
-                        if not ok:
+                        frame, cost = self.take(cap)
+                        if frame is None:
                             break
                         now = monotonic()
+                        if self.large and self.sharp.pairs:
+                            costs.append(cost)
+                            if len(costs) == TRIAL and np.median(costs) > SLOW:
+                                print("Large pictures take too long", flush=True)
+                                self.large = False
+                                self.sharp.pairs.clear()
+                                break
                         if hasattr(self, "lens"):
                             frame = self.lens.correct(frame)
                         self.latest = (now, frame)

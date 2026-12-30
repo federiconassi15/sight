@@ -17,6 +17,7 @@ import holding
 import people
 import pointing as pt
 import posture
+import sharp
 from aim import Aim
 from display import LABELS, UNKNOWN, View, boxes, inside, side_width
 from motion import Motion
@@ -997,7 +998,9 @@ class Console:
         if wanted and not self.hot:
             item, note = wanted
             wait = self.holding.rest(note) * getattr(self.args, "stretch", 1)
-            self.inspect.start(wait, self.holding.look, frame, item, item.box)
+            full, share = sharp.detail(self.args, frame)
+            box = sharp.grown(item.box, share)
+            self.inspect.start(wait, self.holding.look, full, item, box)
 
     def scan(self, frame, seen, arms, old=()):
         # Only this job uses the room memory, so it needs no lock.

@@ -6,6 +6,7 @@ import cv2 as cv
 import numpy as np
 
 from extras import PALM, Runner
+from sharp import grown
 
 
 def palm_span(p):
@@ -143,6 +144,8 @@ def look(world, frame, seed, initial, views, enough=0.86):
 
 
 class Palms:
+    full = None  # The same picture with all the detail the camera has.
+
     def __init__(self, accelerated):
         self.det = Runner("palm", PALM, accelerated)
         self.last = []
@@ -185,12 +188,19 @@ class Palms:
             return p
         return p + move * min(1.5, (now - self.stamp) / gap)
 
+    def detailed(self, frame):
+        """Best picture of this frame, and how many times larger it is."""
+        if self.full is None:
+            return frame, 1.0
+        return self.full, self.full.shape[1] / frame.shape[1]
+
     def second(self, frame, middle, reach, looks=1):
         """Joints of the second model in a square, centered again for another look."""
+        frame, share = self.detailed(frame)
         for _ in range(looks):
-            box = np.r_[middle - reach, middle + reach]
+            box = np.r_[middle - reach, middle + reach] * share
             points, scores = self.pose(frame, bboxes=[box])
-            p, s = np.asarray(points[0], float), np.clip(scores[0], 0, 1)
+            p, s = np.asarray(points[0], float) / share, np.clip(scores[0], 0, 1)
             middle, reach = around(p)
         return p, s
 
@@ -312,7 +322,10 @@ class Palms:
             if len(results) == count and min(c - a, d - b) > 24:
                 hand = np.linalg.norm(rough[2] - rough[0]) * 2
                 # At the end of an arm even a weak response is a hand.
-                seeds = [q + [a, b] for q in self.detect(frame[b:d, a:c], 0.12)]
+                full, share = self.detailed(frame)
+                left, top, right, low = grown((a, b, c, d), share)
+                near = self.detect(full[top:low, left:right], 0.12)
+                seeds = [(q + [left, top]) / share for q in near]
                 seeds = [q for q in seeds if np.linalg.norm(q[0] - arm[0]) < hand]
                 count = len(results)
                 views = VIEWS[:3] if self.pose and seeds else VIEWS

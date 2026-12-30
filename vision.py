@@ -6,6 +6,7 @@ import numpy as np
 
 import acceleration as gpu
 import digits
+import sharp
 from palms import attach, behind, palm_span
 from tracking import Objects, SteadyBody, TrackedPose
 
@@ -246,6 +247,7 @@ class HandPipeline:
         from extras import PALM, ROOT, World
         from palms import Palms, same_hand
 
+        full, share = sharp.detail(self.args, frame)
         fresh = []
         if (
             not self.palm_pause.active
@@ -259,6 +261,9 @@ class HandPipeline:
                     self.palms = Palms(self.accelerated)
                     second = getattr(self.predict, "model", None)
                     self.palms.pose = getattr(second, "pose_model", None)
+                # Only for finding hands. The finger models learned from softer pictures
+                # and read a few less pointing hands in sharper ones.
+                self.palms.full = full if share > 1 else None
                 fresh = [
                     hand
                     for hand in self.palms.run(frame, self.model, self.arms())

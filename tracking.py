@@ -5,6 +5,8 @@ from time import monotonic
 import cv2 as cv
 import numpy as np
 
+import sharp
+
 
 def follow(previous, gray, points):
     points = np.asarray(points, np.float32)
@@ -266,8 +268,13 @@ def merge(found, row, sure=0.0):
     return True
 
 
-def closeup(frame, crop, predict):
+def closeup(frame, crop, predict, full=None):
     """Things the detector finds in one part of the picture at full resolution."""
+    if full is not None and full is not frame:
+        # The camera saw more than the picture everything else runs on.
+        share = full.shape[1] / frame.shape[1]
+        rows = closeup(full, sharp.grown(crop, share), predict)
+        return [(sharp.grown(box, 1 / share), word, conf) for box, word, conf in rows]
     h, w = frame.shape[:2]
     a, t, c, d = crop
     rows = []
@@ -338,6 +345,7 @@ class Objects:
 
     def __call__(self, frame):
         small = cv.resize(frame, (160, 96), interpolation=cv.INTER_LINEAR)
+        full, _ = sharp.detail(self.args, frame)
         detail = getattr(self.args, "detail", False)
         self.reused = False
         focus = getattr(self.args, "focus", None)
@@ -389,7 +397,7 @@ class Objects:
             fresh = [
                 row
                 for row in closeup(
-                    frame, crop, getattr(self.predict, "both", self.predict)
+                    frame, crop, getattr(self.predict, "both", self.predict), full
                 )
                 if (zoom or small_thing(row[0], frame.shape))
                 and row[2] > 0.45
