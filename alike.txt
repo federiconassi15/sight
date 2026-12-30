@@ -1,0 +1,119 @@
+chair: armchair, bar stool, beach chair, computer chair, electric chair, feeding chair, folding chair, office chair, rocking chair, seat, stool, swivel chair, throne
+couch: armchair, day bed, daybed, futon, loveseat
+potted plant: aloe vera, bonsai, cactus, fern, floral arrangement, flower, flower box, houseplant, ivy, orchid, palm tree, plant, pot, shrub, succulent
+bed: bed frame, bunk bed, canopy bed, day bed, daybed, futon, hospital bed, infant bed, mattress
+dining table: cocktail table, coffee table, computer desk, counter, counter top, desktop, dinning table, glass table, kitchen counter, kitchen island, kitchen table, office desk, picnic table, round table, side table, table, table top, workbench, writing desk
+toilet: bidet, toilet bowl, toilet seat, urinal
+tv: computer monitor, computer screen, crt screen, monitor, projection screen, screen, television
+laptop: computer
+mouse:
+remote: Wii controller, game controller
+keyboard: laptop keyboard, musical keyboard
+cell phone: iphone, ipod, phone, smartphone
+microwave:
+oven: cooker, gas stove, induction cooker, stove, wood-burning stove
+toaster:
+sink: basin, bathroom sink, kitchen sink
+refrigerator: fridge, wine cooler
+book: album, atlas, bible, binder, book cover, coloring book, comic book, fiction book, folder, hardback book, journal, magazine, notebook, paperback book, phonebook, ring binder, row of books, stack of books
+clock: alarm clock, digital clock, wall clock, watch
+vase: glass vase, jug, pitcher, pot, pottery, urn
+scissors: shears
+teddy bear: doll, stuffed animal, stuffed toy, teddy, toy
+hair drier:
+toothbrush: brush
+bottle: baby bottle, beer bottle, decanter, flask, glass bottle, hot sauce, shampoo, soap dispenser, tabasco sauce, thermos, thermos bottle, wine bottle
+wine glass: beer glass, chalice, champagne flute, martini glass
+cup: beer, beer glass, coffee, coffee cup, insulated cup, measuring cup, milkshake, mug, paper cup, shot glass, teacup, wine glass
+fork: cutlery, silverware
+knife: cutlery, kitchen knife, silverware, steak knife
+spoon: cutlery, ladle, silverware, soupspoon, wooden spoon
+bowl: basin, fruit dish, glass bowl, mixing bowl, salad, salad bowl, soup bowl
+backpack: bag, duffel, mountaineering bag, satchel
+handbag: bag, clutch, clutch bag, messenger bag, pouch, satchel, shopping bag, shoulder bag, tote bag
+umbrella: sunshade
+tie: bolo tie, bow tie
+suitcase: bag, briefcase, crate, duffel, luggage
+car: convertible, coupe, family car, jeep, limo, minivan, muscle car, police car, race car, sports car, suv, taxi, van, vehicle
+motorcycle: motorbike, moped, scooter, vespa, dirt bike
+bicycle: mountain bike
+airplane: airliner, biplane, cargo aircraft, fighter jet, plane, seaplane
+bus: city bus, decker bus, minibus, school bus, tour bus
+train: bullet train, passenger train, railcar, steam train, train car
+truck: fire truck, food truck, garbage truck, lorry, monster truck, tow truck, trailer truck
+boat: canoe, ferry, fishing boat, kayak, motorboat, rowboat, sailboat, speedboat, yacht
+fire hydrant: hydrant
+bench: church bench, park bench, training bench
+bird: blackbird, blue jay, bluebird, canary, cockatoo, crow, hummingbird, macaw, parrot, pigeon, robin, sparrow
+cat: persian cat, siamese, tabby
+dog: Border collie, beagle, bulldog, chihuahua, corgi, dachshund, dalmatian, doberman, French bulldog, german shepherd, golden retriever, greyhound, guard dog, husky, labrador, pitbull, pomeranian, poodle, pug, retriever, rottweiler, samoyed, schnauzer, sheepdog, shiba inu
+horse: mare, pony, stallion
+sheep: lamb, ram
+cow: bull, calf, cattle
+bear: bear cub, brown bear, polar bear
+sports ball: ball, tennis ball, baseball, basketball, beach ball, football, handball, rugby ball, softball
+frisbee:
+skateboard: longboard
+tennis racket: badminton racket, racket
+baseball glove: glove
+banana:
+apple:
+sandwich: submarine sandwich, hamburger
+orange: clementine, mandarin orange, tangerine, grapefruit
+broccoli:
+carrot:
+hot dog: chili dog
+pizza:
+donut:
+cake: birthday cake, carrot cake, cheesecake, chocolate cake, cupcake, fruit cake, wedding cake
+traffic light:
+baseball bat: bat
+snowboard:
+skis: ski
+kite:
+surfboard:
+elephant: baby elephant
+zebra:
+giraffe:
+stop sign:
+parking meter:
+cabinet, cabinetry, chest of drawers, kitchen cabinet, bucket cabinet, side cabinet, file cabinet, bathroom cabinet, medicine cabinet, tv cabinet, armoire, closet, dresser, chiffonier, drawer, wine cabinet, locker, nightstand, side table, buffet
+shelf, shelve, bookshelf, bookcase, spice rack, wine rack
+picture frame, photo frame, frame, picture, decorative picture, photo, oil painting, poster, drawing, watercolor painting, watercolor, movie poster, plaque, sketch, mural, collage
+lamp, light bulb, table lamp, bedside lamp, lamp shade, wall lamp, light fixture, droplight, lantern, chandelier, paper lantern, oil lamp
+speaker, stereo, subwoofer, radio, CD player, cassette deck, amplifier, recorder
+box, cardboard box, storage box, shoe box, package, gift box, crate, computer box, cigar box
+plate, platter, paper plate, saucer, glass plate, dishes, chinaware, tray
+jug, pitcher, kettle, cream pitcher, tea pot, coffeepot, watering can
+fan, floor fan, mechanical fan, ceiling fan
+stool, bar stool, footstall, hassock, step stool, music stool
+bin, recycling bin
+pan, frying pan, wok, griddle
+pot, caldron, crock pot, slow cooker, pressure cooker, rice cooker
+blender, food processor, mixer, juicer
+towel, bath towel, hand towel, face towel
+curtain, window blind, shower curtain, window screen, shutter
+pillow, throw pillow
+glasses, sunglasses, aviator sunglasses, 3D glasses, goggles
+hat, cap, baseball hat, cowboy hat, fedora, sun hat, straw hat, golf cap, jockey cap, beret
+shoe, running shoe, leather shoe, dress shoe, footwear, sandal, slipper, high heel, boot, cowboy boot, hiking boot, rain boot
+guitar, bass guitar, banjo, ukulele
+piano, musical keyboard, harpsichord
+camera, film camera, video camera, camcorder, camera lens, webcam, television camera
+tablet computer, ipad, tablet
+printer, fax
+candle, candle holder, birthday candle
+mirror, bathroom mirror, cosmetics mirror, view mirror
+door, doorway, bathroom door, barn door, glass door
+window, glass window, window frame, bow window
+barbell, dumbbell
+bath, jacuzzi
+figurine, statue, sculpture, bust, animal sculpture, character sculpture, bronze statue, bronze sculpture, doll, barbie, rag doll
+can, tin, beer can, soda
+cookie, biscuit, chocolate chip cookie
+paper, document, notepaper, letter
+pen, fountain pen, sharpie, pencil, crayon, stylus
+earphone, headphones, earmuff
+washing machine, washer
+tissue, facial tissue holder, paper towel, napkin
+t-shirt, t shirt, shirt, blouse, polo shirt, dress shirt, sweatshirt, sweater, hoodie, jacket, coat, denim jacket, leather jacket

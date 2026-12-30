@@ -3,6 +3,8 @@
 import hashlib
 import tempfile
 from pathlib import Path
+from time import sleep
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import cv2 as cv
@@ -14,6 +16,9 @@ ROOT = Path.home() / ".cache" / "sight"
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 PALM = "palm_detection_mediapipe_2023feb.onnx"
 GAZE = "gazelle_dinov3_vit_tiny_inout_1x3x640x640_1xNx4.onnx"
+SPOT, READ = "text-find.onnx", "text-read.onnx"
+PADDLE = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_{}_onnx/resolve/"
+LOOK = "siglip2-b32-256-q4.onnx"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
 YUNET = "face_detection_yunet_2023mar.onnx"
@@ -38,6 +43,23 @@ MODELS = {
         "https://github.com/PINTO0309/gazelle-dinov3/releases/download/weights/" + GAZE,
         "9f817ac801a4cf2844567d1298ca61d17cfe3389c78c32868d05a1376d57a0a3",
     ),
+    SPOT: (
+        PADDLE.format("det")
+        + "28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx",
+        "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
+    ),
+    READ: (
+        PADDLE.format("rec")
+        + "b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+        "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+    ),
+    LOOK: (
+        (
+            "https://huggingface.co/onnx-community/siglip2-base-patch32-256-ONNX/resolve/"
+            "7efccb86b5b6601bfe9e14326e1c11b40b68d44c/onnx/vision_model_q4f16.onnx"
+        ),
+        "2811fb7243e1036bec127236089ebde43942d446874e6a36715e4c9b268ffec4",
+    ),
     "gesture.task": (
         "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
         "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482",
@@ -53,6 +75,18 @@ MODELS = {
 }
 
 
+def fetch(url, waits=(5, 20)):
+    """The file behind an address. Busy servers get a second and a third try."""
+    for wait in (*waits, None):
+        try:
+            with urlopen(url, timeout=60) as response:
+                return response.read(64000000)
+        except HTTPError as exc:
+            if wait is None or exc.code != 429 and exc.code < 500:
+                raise
+            sleep(wait)
+
+
 def setup():
     ROOT.mkdir(parents=True, exist_ok=True)
     for name, (url, digest) in MODELS.items():
@@ -63,8 +97,7 @@ def setup():
         try:
             with tempfile.TemporaryDirectory(dir=ROOT) as folder:
                 tmp = Path(folder) / name
-                with urlopen(url, timeout=60) as response:
-                    tmp.write_bytes(response.read(64000000))
+                tmp.write_bytes(fetch(url))
                 if hashlib.sha256(tmp.read_bytes()).hexdigest() != digest:
                     raise ValueError("checksum mismatch")
                 tmp.replace(path)

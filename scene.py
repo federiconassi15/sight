@@ -48,6 +48,7 @@ class Item:
     mask: object = None
     scanned: float = -100
     velocity: object = None
+    title: str | None = None  # The better name after a close look.
 
     def predicted(self, stamp):
         """Box moved along its recent path, never by more than half its size."""
@@ -61,6 +62,8 @@ class Item:
 
     @property
     def name(self):
+        if self.title:
+            return self.title
         if self.label.lower() in {"gadget", "device", "thing", "object", "equipment"}:
             return "unidentified"
         if self.score < 0.40 or (

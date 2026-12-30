@@ -94,6 +94,29 @@ right .69 (.52), count changes per second 0.5 (1.6). Fist: 5 count changes after
 Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
 count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
+## Things held up (`holding.py`, `words.py`, `reader.py`)
+
+300 COCO photos with LVIS names where a hand touches a thing, 81 kinds, box given by the
+photo's label, half of them for the check only:
+
+| | Practice (160) | Check (140) |
+|---|---|---|
+| live detectors: right / wrong name | 116 / 33 | 103 / 25 |
+| with SigLIP 2 and the detectors' votes: right / wrong | 118 / 22 | 108 / 17 |
+| whole way, names shown without a question mark: right / wrong | 48 / 1 | 52 / 0 |
+
+- The hand rule finds the labeled thing in 90 of 160 and 88 of 140. Many of the others are
+  another thing that really is held. Photos of "empty" hands mostly show held things too.
+- With a hidden hand the arm finds 45 of 81 and 28 of 73. The arm came from the photo's
+  labels, not from the body model.
+- 26 close-ups of groceries and phones run through the whole app: 21 count as held after 10.
+  These were used for building, so the true rate is lower.
+- Print on 126 unseen packages and books at webcam quality: something is read on 120, it is
+  on the label on 117, the full title on 65.
+- Names of exact phone models from the picture alone do not work with this model (0 of 15).
+  Product names from a list of 5,376 were right for 11 of 70, so neither is used.
+- The compressed SigLIP 2 file (58 MB) is as good as the full one, its int8 version is not.
+
 ## Tests
 
 - `python loop/aim_room.py [trials] [seed] [names]` simulated people, rooms and depth
@@ -130,4 +153,5 @@ count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).
-3. In work on separate branches: names of objects, finger reading, update at start and speed.
+3. Exact models of phones and other things without print need a picture index of products.
+4. In work on separate branches: names of objects, finger reading, update at start and speed.
