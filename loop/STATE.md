@@ -61,13 +61,30 @@ runs in the background on one processor thread, 0.5 s here, at most a quarter of
 only while somebody points. Not measured on a Jetson. On 40 COCO photos of people .82 of the
 visible hands were found (.63 before), hands away from any wrist 3 % (4 %).
 
+Two more, same photos (one more practice name than above comes from hands found again):
+
+| Version | Practice halves (55) | Check halves (54) |
+|---|---|---|
+| before | 27 / 4 | 23 / 5 |
+| a stretched arm points when its hand cannot be read (`posture.held_out`) | 30 / 4 | 29 / 8 |
+
+The three new wrong names on the check halves are sure ones, a higher bar does not stop them.
+The check halves have been scored many times by now, so they are no longer really unseen.
+Of 80 COCO photos of people, mostly sports, 22 hold an arm like that, most of them with a
+racket or a bat in the hand. An arm that holds something does not point.
+
+Own frames: touching the thing behind the fingertip (`depth.TOUCH`) had taken them from 97 to
+77 of 102, because a hand in front of furniture counted as touching the furniture. It now
+counts only as far as nothing else lies along the finger, which gives 97 again and keeps the
+photos of people at boards and maps. Run the own frames after every change of `depth.py`.
+
+CAPE (WACV 2026, MIT) joins the lines head to finger and wrist to finger like `posture.py`,
+but its code and weights are not published yet. The YouRefIt photos sit behind a form.
+
 Looked at and not used: OpenJarvis has no camera part. Webcam assistants (KamiRida/JARVIS,
 Jarvis-Vision, vubot) name what lies under the fingertip or in the center and carry no
 license. Touch-Line Transformer fits, its weights could not be downloaded. Giving raised arms
 priority over resting ones changed nothing.
-
-On the own frames 95 of 102 after 78. The hand is not found in 11 to 13 of them, which is
-now the largest loss.
 
 Held up and small things, `loop/desk_room.py 130 77`, detections given. Right / wrong:
 

@@ -282,6 +282,40 @@ class PostureTests(unittest.TestCase):
         self.assertIsNone(focus)
         self.assertGreater(pos[0], 920)
 
+    def test_a_stretched_arm_points_without_a_hand(self):
+        f = lambda *p: np.array(p, float)
+        out = f(400, 300), f(520, 300), 300.0, f(640, 300), 330.0, False, f(650, 180)
+        down = f(640, 540), f(640, 420), *out[2:]
+        bent = f(560, 200), *out[1:]
+        rests = *out[:5], True, out[6]
+        self.assertGreater(posture.held_out(out), 0.9)
+        for arm in (down, bent, rests, (*out[:3], None, *out[4:])):
+            self.assertEqual(posture.held_out(arm), 0)
+        im = np.zeros((720, 1280, 3), np.uint8)
+        with patch("console.monotonic", lambda: now):
+            now, args = 10.0, SimpleNamespace(arms=(10.0, [down, out]))
+            ui = Console(args)
+            ui.point(im, [], {}, now)
+            self.assertFalse(ui.aiming)  # It may only swing past.
+            now, args.arms = 10.3, (10.3, [down, out])
+            ui.point(im, [], {}, now)
+            self.assertTrue(ui.aiming)
+            np.testing.assert_allclose(ui.pointer[0], [400 - 0.62 * 120, 300])
+            ui.held = Item(1, (300, 250, 400, 350), "racket", 0.9, 1)
+            ui.point(im, [], {}, now)
+            self.assertFalse(ui.aiming)
+            # A hand that is clearly open does not point, whatever its arm does.
+            ui.held, ui.out = None, (out[0], 9.0)
+            hand = HandFrames()
+            hand.append((posture.finger_of(out), np.ones(21), None))
+            hand.signs, hand.counts = ["Open"], [5]
+            ui.point(im, hand, {}, now)
+            self.assertFalse(ui.aiming)
+            hand.counts = [None]
+            ui.out = out[0], 9.0
+            ui.point(im, hand, {}, now)
+            self.assertTrue(ui.aiming)
+
     def test_shoulder_can_vanish_after_the_map_was_made(self):
         ui = Console(SimpleNamespace())
         ui.depth.available = True
