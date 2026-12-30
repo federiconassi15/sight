@@ -132,6 +132,25 @@ Hands: finger right .91, all four .88; far 35 px hands found .82.
 Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
 count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
+## Camera detail (`sharp.py`)
+
+The camera is asked for 1920x1080 when that is as fast as 1280x720. Everything still runs on
+the smaller picture, only close looks at things and the search for hands use the full one.
+Same scenes with and without the detail:
+
+| | 720 lines | 1080 lines |
+|---|---|---|
+| small household things (30 px at 720), one close look, found / named, 80 | .26 / .17 | .35 / .30 |
+| the same at 45 px | .40 / .26 | .59 / .49 |
+| hands 18 px found, two seeds | .67, .58 | .70, .76 |
+| hands 24 px found, two seeds | .85, .84 | .89, .83 |
+| hands 32 px found, three seeds | .93, .90, .86 | .96, .93, .91 |
+
+Reading the fingers from the full picture was worse (pointing read .03 to .05 less often in
+five of five runs), so that still uses the smaller one. A finger model trained on sharper
+crops may change that. Unpacking takes 10 ms instead of 4 here. When it takes more than 26 ms
+the app goes back to 720 lines. Never tried on a Jetson or with the real webcam.
+
 ## Things held up (`holding.py`, `words.py`, `reader.py`)
 
 300 COCO photos with LVIS names where a hand touches a thing, 81 kinds, box given by the
@@ -192,8 +211,9 @@ needs 337 MB of models that never ran on a Jetson, things it is unsure of become
 
 ## Next
 
-0. Find small, far and partly hidden hands, 10 of 54 check photos stop there. In 5 more the
-   hand is not seen as pointing, a look along the finger could decide that.
+0. Hands that are found but not read as pointing. Many remaining photos have hands of about
+   12 px, where the line in the picture is right and the arm poses disagree.
+   Train the finger reader on sharper crops too.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).

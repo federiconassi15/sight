@@ -180,6 +180,7 @@ def main(args):
     beat = Heartbeat()
     camera = Camera(args.camera, args.fps)
     camera.lens = ui.lens
+    args.sharp = getattr(camera, "sharp", None)
     camera.start()
     cv.setMouseCallback("Sight", ui.click)
     last = fps = next_pressure = next_frame = 0
