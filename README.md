@@ -142,7 +142,8 @@ flowchart LR
 1. **One camera cannot see depth**, so Sight tries 600 arm poses that match the picture, the proportions of a body and the distance map.
 2. **Most people aim with their eye.** They put the fingertip on the line between eye and target. Following the finger itself lands too high. Some do aim along the finger, and Sight learns which one you are.
 3. **People look at what they point at.** A small network sees where you look, and that breaks ties between neighbors. Looking at the screen changes nothing.
-4. **Every pose votes** for the objects it hits, and the votes add up over a moment. That is why the answer stays calm instead of flickering.
+4. **No finger to see? The arm counts.** A hand can be too small, too blurred or turned away. A stretched arm then points by itself, unless its hand is holding something.
+5. **Every pose votes** for the objects it hits, and the votes add up over a moment. That is why the answer stays calm instead of flickering.
 
 ## Honest scores
 
@@ -150,7 +151,8 @@ No cherry-picking. These are the current numbers and the marks they still have t
 
 | | Now | Goal |
 |:---|:---:|:---:|
-| Right object while pointing, photos of strangers in streets, crowds and classrooms | 43 % (23 of 54) | 95 % |
+| Right object while pointing, photos of strangers in streets, crowds and classrooms | 54 % (29 of 54) | 95 % |
+| Wrong object named on the same photos | 15 % (8 of 54) | 5 % |
 | A pointing hand is seen as pointing, small hands in room photos | 90 % | 95 % |
 | The same in simulated rooms | 73 % | 95 % |
 | Hands found on photos of ordinary people | 82 % | 98 % |

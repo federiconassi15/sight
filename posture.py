@@ -101,6 +101,42 @@ def poses(arm, limb, tip, ray, size, lens=None, share=None):
     return d, aim, weight / weight.sum()
 
 
+def held_out(arm):
+    """How clearly an arm is stretched out to show something, 0 if it is not.
+
+    An arm that hangs down or is bent does something else. This tells where people point
+    when the hand is too small, too blurred or turned the wrong way to be read.
+    """
+    wrist, elbow, size, shoulder, _, rests = arm[:6]
+    if shoulder is None or rests:
+        return 0.0
+    upper, fore = elbow - shoulder, wrist - elbow
+    length = np.linalg.norm(upper) + np.linalg.norm(fore)
+    if length < SHORT * size or np.linalg.norm(fore) < 0.25 * length:
+        return 0.0  # It points at the camera or away from it, the picture tells little.
+    straight = np.linalg.norm(wrist - shoulder) / length
+    raised = np.degrees(np.arctan2(abs(fore[0]), fore[1]))
+    if straight < STRAIGHT or raised < RAISED:
+        return 0.0
+    return float(straight)
+
+
+def finger_of(arm):
+    """Hand joints where a stretched arm must have them, the index finger in line."""
+    wrist, elbow = arm[:2]
+    p = wrist + np.linspace(0, 1, 21)[:, None] * PAST * (wrist - elbow)
+    p[8] = wrist + PAST * (wrist - elbow)
+    for i, share in ((5, 0.5), (9, 0.5), (17, 0.45)):
+        p[i] = wrist + share * PAST * (wrist - elbow)
+    return p
+
+
+SHORT = 0.5  # Shortest arm by the size of the body in the picture.
+STRAIGHT = 0.84  # Distance from shoulder to wrist by the length of the arm.
+RAISED = 60  # Degrees between the forearm and straight down.
+PAST = 0.62  # Length of hand and finger by that of the forearm.
+
+
 def lines(arm, knuckle, tip, share=None):
     """Lines in the picture that end at the fingertip, with their shares."""
     share = BY_EYE if share is None else share

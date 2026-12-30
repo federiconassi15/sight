@@ -483,7 +483,10 @@ def glance(
     same = np.exp(-0.5 * ((have - need) / SLOPE) ** 4)
     size_only = np.exp(-0.5 * ((np.abs(have) - np.abs(need)) / SLOPE) ** 4)
     score *= (0.5 * same + 0.5 * size_only) @ weights
-    score += touch
+    # Touching explains a finger only as far as nothing else lies along it: a hand held in
+    # front of a cupboard points at the phone on top of it.
+    others = score.sum() - score
+    score += touch * EMPTY / (EMPTY + INSTEAD * others)
     # What the other hand holds up to the finger is hardly ever there by chance.
     score *= 1 + HELD * shown
     return score / (score.sum() + EMPTY)
@@ -493,6 +496,7 @@ BLUR = 6.0  # Degrees by which a line in the picture may miss an object.
 NEXT = 0.35  # Things further along the line are less likely, as a share of the width.
 TOUCH = 0.004  # Chance that a finger in front of a thing touches it, by its size.
 FAR_SIDE = 0.5  # What the distance of the whole thing counts then.
+INSTEAD = 40.0  # What a thing along the finger takes away from touching another one.
 LEVEL = 0.1  # Relative difference in distance within which that can be.
 HELD = 200.0  # How much likelier something held up to the fingertip is.
 ARM = 0.06  # Meters within which that counts.
@@ -523,6 +527,7 @@ class Sight3D:
     """Collect evidence over time for what the finger is aimed at."""
 
     def __init__(self):
+        self.strict = 1.0  # How many times surer it must be before it names something.
         self.reset()
 
     def reset(self):
@@ -575,7 +580,8 @@ class Sight3D:
             # A smaller chance is enough when nothing else comes close.
             lead = sorted(self.votes.values())[-2:]
             clear = len(lead) < 2 or lead[1] >= LEAD * lead[0]
-            sure = best is not None and self.votes[best.id] >= (FAIR if clear else SURE)
+            least = self.strict * (FAIR if clear else SURE)
+            sure = best is not None and self.votes[best.id] >= least
         else:
             sure = lands and best and self.votes[best.id] >= CHOOSE * self.hits
         if not lands:

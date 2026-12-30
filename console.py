@@ -32,6 +32,9 @@ def segment_target(frame, item, box):
     return item, box, segment(frame, box)
 
 
+ARM = "arm"  # Stands for the hand when a whole arm points.
+STAYS = 0.25  # Seconds before a stretched arm counts as pointing.
+ARM_ONLY = 1.5  # How much surer an object must be without a finger to see.
 LOOKED = 3.0  # Seconds a look at something counts.
 CLOSE = 0.06  # Smaller things, in picture heights, are not worth a close look.
 
@@ -45,6 +48,7 @@ class Console:
         self.pointer = None
         self.away = None
         self.pointed = {}
+        self.out = None
         self.limit = 0
         self.help = False
         self.pin = None
@@ -489,6 +493,14 @@ class Console:
             if min(s[0], s[5], s[6], s[7], s[8]) <= 0.28 or not np.isfinite(xyz).all():
                 continue
             candidates.append((p, xyz, i))
+        by_arm = None
+        if not candidates and not calibrating and self.aim_only and self.flags[3]:
+            by_arm = self.arm_out(hands, stamp)
+        else:
+            self.out = None
+        if by_arm is not None:
+            hands = [*hands, (by_arm, np.ones(21), None)]
+            candidates.append((by_arm, None, len(hands) - 1))
         if calibrating and len(candidates) != 1:
             candidates = []
         if candidates:
@@ -512,11 +524,20 @@ class Console:
             candidates.sort(key=order)
             p, xyz, idx = candidates[0]
             uid = self.hand_ids[idx] if idx < len(self.hand_ids) else None
+            if by_arm is not None:
+                uid = ARM
             if uid != self.point_uid:
                 self.switch_side = None
                 self.aim.reset()
-                self.reacher.reset()
-                self.point_uid = uid
+                # The same arm goes on pointing when its hand gets lost or found.
+                near = max(palm_span(p), 0.05 * size[0])
+                if (
+                    ARM not in (uid, self.point_uid)
+                    or self.last_wrist is None
+                    or distance(self.last_wrist, p[0]) > near
+                ):
+                    self.reacher.reset()
+                self.point_uid, self.reference = uid, None
             arm = geometry.match_arm(p, self.arm_poses)
             if (
                 arm is not None
@@ -713,6 +734,32 @@ class Console:
             p = hands[0][0]
             self.args.focus = tuple(np.int32(np.r_[p.min(0), p.max(0)]))
 
+    def arm_out(self, hands, stamp):
+        """Joints for a stretched out arm whose hand cannot be read, or None."""
+        when, arms = getattr(self.args, "arms", (0, []))
+        if self.direct or self.held or monotonic() - when > 0.6:
+            return None
+        signs, counts = getattr(hands, "signs", []), getattr(hands, "counts", [])
+        # A gesture without a sure finger count is a guess from a poor view.
+        read = [
+            attach(hand[0], arms)
+            for hand, sign, n in zip(hands, signs, counts)
+            if sign and n is not None
+        ]
+        arms = [a for a in arms if not any(a is r for r in read)]
+        arm = max(arms, key=posture.held_out, default=None)
+        if arm is None or not posture.held_out(arm):
+            self.out = None
+            return None
+        # An arm swings past. One that shows something stays there.
+        near = 0.5 * distance(arm[0], arm[1])
+        if self.out is None or distance(self.out[0], arm[0]) > near:
+            self.out = arm[0], stamp
+        if stamp - self.out[1] < STAYS:
+            return None
+        self.out = arm[0], self.out[1]
+        return posture.finger_of(arm)
+
     def arm_near(self, p):
         """Forearm that this hand belongs to, or None."""
         when, arms = getattr(self.args, "arms", (0, []))
@@ -748,6 +795,8 @@ class Console:
             self.caption = "Measuring the room"
         else:
             room, seen, _, whole = self.map
+            if self.point_uid == ARM:
+                room = depth.clear(room, p, size)
             # Both the hand and the room are read from one map, so a wrong overall
             # scale cannot move one relative to the other.
             z = limb[0].hand if limb else None
@@ -834,6 +883,7 @@ class Console:
             if stamp - when < LOOKED:
                 look = gaze.of(looks, limb[1][6] if limb else None, p[8], size)
                 look = look and (*look, stamp - when)
+            self.reacher.strict = ARM_ONLY if self.point_uid == ARM else 1.0
             focus, pos = self.reacher.update(
                 stamp, ahead, spots, size, shares, fits, look
             )
@@ -876,7 +926,7 @@ class Console:
             self.reference = None
         # Without targets the line still needs the room.
         needed = self.flags[3] and (self.flags[2] or self.aiming)
-        if hands and needed and self.depth.available:
+        if (hands or self.out) and needed and self.depth.available:
             wait = 0.5 if self.aiming and not self.on_screen else 2.0
             if self.aiming and (
                 self.pending or self.map and self.point_uid not in self.map[1]

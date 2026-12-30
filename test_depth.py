@@ -445,6 +445,17 @@ class GlanceTests(unittest.TestCase):
             )
             self.assertEqual(got[0] > 0.6, far == 1.0, got)
 
+    def test_a_thing_along_the_finger_beats_the_cupboard_behind_the_hand(self):
+        cupboard = Item(0, (300, 330, 800, 700), "cupboard", 0.9, 0)
+        phone = Item(1, (690, 290, 740, 335), "phone", 0.9, 0)
+        focal, middle = geometry.intrinsics(self.SIZE, None)
+        end = np.array([440.0, 360.0])
+        poses = self.poses(np.r_[(end - middle) / focal, 1], (1, 0, 0))
+        lines = [(np.array([340.0, 360.0]), end, 1.0)]
+        away = [1.0, 1.0]
+        got = depth.glance([cupboard, phone], away, lines, *poses, self.SIZE, wall=1.0)
+        self.assertGreater(got[1], got[0], got)
+
     def test_only_large_things_lie_behind_a_hand(self):
         p = np.random.default_rng(0).uniform([400, 300], [460, 370], (21, 2))
         board = Item(0, (200, 100, 700, 500), "blackboard", 0.9, 0)
