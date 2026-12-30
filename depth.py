@@ -3,6 +3,7 @@
 import cv2 as cv
 import numpy as np
 
+import gaze
 import geometry
 import pointing
 from extras import ROOT, Runner
@@ -530,7 +531,7 @@ class Sight3D:
         self.hits = 0.0
         self.spot = None
 
-    def update(self, stamp, objects, spots, size, weights=None, fits=None):
+    def update(self, stamp, objects, spots, size, weights=None, fits=None, look=None):
         """Return the chosen object and landing pixel, or None for either."""
         keep = 0.0
         if self.stamp is not None and 0 <= stamp - self.stamp < 0.4:
@@ -560,6 +561,10 @@ class Sight3D:
             inview = np.maximum(min(1.0, landed.mean() / FULL), chances[:, 2])
             trust = PICTURE * (LEAST + (1 - LEAST) * inview)
             shares = (1 - trust) * shares + trust * chances[:, 1]
+        if look is not None and len(objects):
+            more, none = gaze.favor(objects, look[:2], size, look[2])
+            rest = max(0.0, 1 - shares.sum()) * none
+            shares = shares * more / max(1e-9, (shares * more).sum() + rest)
         fresh = {o.id: v for o, v in zip(objects, shares)}
         self.votes = {
             k: keep * self.votes.get(k, 0) + (1 - keep) * v for k, v in fresh.items()

@@ -14,6 +14,7 @@ ROOT = Path.home() / ".cache" / "sight"
 ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 HUB = "https://huggingface.co/onnx-community/siglip2-base-patch32-256-ONNX/"
 PALM = "palm_detection_mediapipe_2023feb.onnx"
+GAZE = "gazelle_dinov3_vit_tiny_inout_1x3x640x640_1xNx4.onnx"
 HAND = "handpose_estimation_mediapipe_2023feb.onnx"
 FACE = "face_recognition_sface_2021dec.onnx"
 YUNET = "face_detection_yunet_2023mar.onnx"
@@ -46,6 +47,10 @@ MODELS = {
     "yolo26s-depth.pt": (
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-depth.pt",
         "0ab8fa24504a5efa8dd8dd46870c25146ebd22508c64f5e29656e17c59bc24dd",
+    ),
+    GAZE: (
+        "https://github.com/PINTO0309/gazelle-dinov3/releases/download/weights/" + GAZE,
+        "9f817ac801a4cf2844567d1298ca61d17cfe3389c78c32868d05a1376d57a0a3",
     ),
     "gesture.task": (
         "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",

@@ -11,6 +11,7 @@ import acceleration as gpu
 import autocal
 import depth
 import digits
+import gaze
 import geometry
 import people
 import pointing as pt
@@ -28,6 +29,9 @@ from vision import distance, gesture
 
 def segment_target(frame, item, box):
     return item, box, segment(frame, box)
+
+
+LOOKED = 3.0  # Seconds a look at something counts.
 
 
 class Console:
@@ -89,6 +93,8 @@ class Console:
         self.identity = Job()
         self.mask = Job()
         self.range = Job()
+        self.watch = Job()
+        self.gaze = gaze.Gaze()
         self.depth = depth.Depth()
         self.room = depth.Room()
         self.on_screen = False
@@ -818,7 +824,14 @@ class Console:
                     depth.sample(room, p[8], size, 2, 50),
                 )
                 fits = {o.id: v for o, *v in zip(ahead, chances, flat, near)}
-            focus, pos = self.reacher.update(stamp, ahead, spots, size, shares, fits)
+            when, looks = getattr(self.args, "gaze", (0, []))
+            look = None
+            if stamp - when < LOOKED:
+                look = gaze.of(looks, limb[1][6] if limb else None, p[8], size)
+                look = look and (*look, stamp - when)
+            focus, pos = self.reacher.update(
+                stamp, ahead, spots, size, shares, fits, look
+            )
             if guess:
                 best = max(self.reacher.votes, key=self.reacher.votes.get, default=None)
                 self.style.watch(stamp, best, self.style.evidence(weights, explains))
@@ -875,6 +888,24 @@ class Console:
                 arms,
                 old,
             )
+
+    def follow_eyes(self, frame, now):
+        """See now and then what everybody looks at, only while somebody points."""
+        result = self.watch.result
+        if result:
+            self.watch.result = None
+            self.args.gaze = result
+        when, heads = getattr(self.args, "people", (0, []))
+        if (
+            self.gaze.available
+            and self.aiming
+            and not self.on_screen
+            and not self.hot
+            and heads
+            and now - when < 0.5
+        ):
+            wait = self.gaze.rest * getattr(self.args, "stretch", 1)
+            self.watch.start(wait, self.gaze, frame, heads)
 
     def scan(self, frame, seen, arms, old=()):
         # Only this job uses the room memory, so it needs no lock.
@@ -1010,6 +1041,7 @@ class Console:
             self.motion.update(frame, now)
             self.motion.draw(im)
         self.survey(frame, hands)
+        self.follow_eyes(frame, now)
         self.point(im, hands, world, now)
         self.analyze(im, frame, now)
         self.view.people(im, data, self.flags, now)

@@ -224,7 +224,11 @@ class HandPipeline:
     def arms(self):
         """Forearms the body worker saw recently, to know where hands must be."""
         stamp, arms = getattr(self.args, "arms", (0, []))
-        return arms if monotonic() - stamp < 0.5 else []
+        age = monotonic() - stamp
+        if age > 0.25:
+            # The hand has moved on, the arm is still about there.
+            arms = [arm[:7] for arm in arms]
+        return arms if age < 0.5 else []
 
     def on_face(self, p):
         """A hand on a face with no wrist of the body anywhere near it."""
@@ -539,8 +543,14 @@ def at_hip(p, side, trunk):
     )
 
 
+SEEN_HAND = 0.6  # Mean score from which hand joints of the body model are used.
+
+
 def forearms(poses):
-    """Wrist, elbow, body size, shoulder, torso length, at rest and eye of every arm."""
+    """Wrist, elbow, body size, shoulder, torso length, at rest and eye of every arm.
+
+    Last come the joints and scores of the hand when the body model sees them well.
+    """
     found = []
     for p, s in poses:
         seen = [i for i in (1, 2) if s[i] > 0.4] or [i for i in (0,) if s[i] > 0.4]
@@ -555,7 +565,12 @@ def forearms(poses):
                 shoulder = p[5 + i].astype(float) if s[5 + i] > 0.4 else None
                 wrist, elbow = p[9 + i].astype(float), p[7 + i].astype(float)
                 rests = trunk is not None and at_hip(p, i, trunk)
-                found.append((wrist, elbow, size, shoulder, trunk, rests, eye))
+                hand = None
+                if len(p) >= 133:
+                    own = slice(91 + 21 * i, 112 + 21 * i)
+                    if np.mean(s[own]) > SEEN_HAND:
+                        hand = p[own].astype(float), s[own]
+                found.append((wrist, elbow, size, shoulder, trunk, rests, eye, hand))
     return found[:4]
 
 

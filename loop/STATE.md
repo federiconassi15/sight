@@ -47,6 +47,25 @@ the others tells them apart (`digits.ahead`): 85 to 92 % of pointing gestures an
 dropped as a sleeve, also the board it points at. The check halves were scored before with
 18 / 7 and their wrong names then led to a longer list of clothes, so they are used now.
 
+Two additions, same photos, right / wrong of all pictures:
+
+| Version | Practice halves (55) | Check halves (54) |
+|---|---|---|
+| before | 21 / 5 | 18 / 5 |
+| hand joints of the body model where nothing else finds the hand | 22 / 4 | 19 / 5 |
+| and what the person looks at (`gaze.py`) | 26 / 4 | 23 / 5 |
+
+The look alone, without any hand, peaks inside the target in 27 of 45 practice photos with a
+visible head. The model four times larger was no better, 8 bit weights were not faster. It
+runs in the background on one processor thread, 0.5 s here, at most a quarter of the time,
+only while somebody points. Not measured on a Jetson. On 40 COCO photos of people .82 of the
+visible hands were found (.63 before), hands away from any wrist 3 % (4 %).
+
+Looked at and not used: OpenJarvis has no camera part. Webcam assistants (KamiRida/JARVIS,
+Jarvis-Vision, vubot) name what lies under the fingertip or in the center and carry no
+license. Touch-Line Transformer fits, its weights could not be downloaded. Giving raised arms
+priority over resting ones changed nothing.
+
 On the own frames 95 of 102 after 78. The hand is not found in 11 to 13 of them, which is
 now the largest loss.
 
@@ -133,7 +152,8 @@ needs 337 MB of models that never ran on a Jetson, things it is unsure of become
 
 ## Next
 
-0. Find small, far and partly hidden hands, 14 of 54 check photos stop there.
+0. Find small, far and partly hidden hands, 10 of 54 check photos stop there. In 5 more the
+   hand is not seen as pointing, a look along the finger could decide that.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).

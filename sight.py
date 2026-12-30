@@ -12,6 +12,7 @@ import cv2 as cv
 import numpy as np
 
 import acceleration as gpu
+import gaze
 import vision
 from console import Console
 from overlay import render, tag
@@ -96,6 +97,7 @@ class Worker(threading.Thread):
                 if self.kind == "body":
                     self.args.arms = (timestamp, vision.forearms(result))
                     self.args.heads = (timestamp, vision.heads(result))
+                    self.args.people = (timestamp, gaze.people(result))
                 completed += 1
                 if self.finished - window >= 1:
                     self.rate = completed / (self.finished - window)

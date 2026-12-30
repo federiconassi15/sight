@@ -194,6 +194,17 @@ class Palms:
             middle, reach = around(p)
         return p, s
 
+    def trust(self, frame, world, known, arm, results):
+        """Take a hand from the body model, too small or odd for the other models."""
+        p, s = known
+        if self.pose:
+            q, t = self.second(frame, *around(p))
+            if t.mean() > ALONE and same_hand(q, p, 0.5):
+                p, s = q, np.maximum(s, t)
+        if attach(p, [arm]) is None or any(same_hand(p, old) for old, *_ in results):
+            return
+        results.append((p, s, None, (0, 0.0), world.picture(frame, p)))
+
     def coast(self, seed, arm, now, results):
         """Carry a hand along with its palm while the joints are briefly unreadable."""
         for _, (p, _, xyz, label, extra) in reversed(self.good):
@@ -291,7 +302,14 @@ class Palms:
             for _, hand in self.good:
                 arm = attach(hand[0], lost) or arm
             (a, b, c, d), rough = arm_view(arm, frame.shape)
-            if min(c - a, d - b) > 24:
+            count = len(results)
+            known = arm[7] if len(arm) > 7 else None
+            if known is not None:
+                # The body model saw this hand, so the joints start from there.
+                estimate([known[0]], False, views=VIEWS[:1])
+                if len(results) == count:
+                    self.trust(frame, world, known, arm, results)
+            if len(results) == count and min(c - a, d - b) > 24:
                 hand = np.linalg.norm(rough[2] - rough[0]) * 2
                 # At the end of an arm even a weak response is a hand.
                 seeds = [q + [a, b] for q in self.detect(frame[b:d, a:c], 0.12)]
