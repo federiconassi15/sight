@@ -13,6 +13,7 @@ import depth
 import digits
 import gaze
 import geometry
+import holding
 import people
 import pointing as pt
 import posture
@@ -32,6 +33,7 @@ def segment_target(frame, item, box):
 
 
 LOOKED = 3.0  # Seconds a look at something counts.
+CLOSE = 0.06  # Smaller things, in picture heights, are not worth a close look.
 
 
 class Console:
@@ -95,6 +97,9 @@ class Console:
         self.range = Job()
         self.watch = Job()
         self.gaze = gaze.Gaze()
+        self.inspect = Job()
+        self.holding = holding.Holding()
+        self.held = None
         self.depth = depth.Depth()
         self.room = depth.Room()
         self.on_screen = False
@@ -907,6 +912,43 @@ class Console:
             wait = self.gaze.rest * getattr(self.args, "stretch", 1)
             self.watch.start(wait, self.gaze, frame, heads)
 
+    def examine(self, frame, items, hands, now):
+        """Name what is held or pointed at with a close look, and read what it says."""
+        result = self.inspect.result
+        if result:
+            self.inspect.result = None
+            self.holding.learn(result[1], now)
+        busy = self.point_uid if self.pointer is not None else None
+        ids = [*self.hand_ids, *[None] * len(hands)]
+        free = [p for (p, *_), uid in zip(hands, ids) if busy is None or uid != busy]
+        size = np.array(frame.shape[1::-1])
+        self.held = None
+        if self.flags[2]:
+            when, arms = getattr(self.args, "arms", (0, []))
+            arms = [a for a in arms if now - when < 0.6 and not a[5]]
+            if busy is not None:
+                mine = [
+                    attach(p, arms) for (p, *_), uid in zip(hands, ids) if uid == busy
+                ]
+                arms = [a for a in arms if all(a is not m for m in mine)]
+            self.held = self.holding.follow(items, free, size, now, arms)
+        if not self.holding.available:
+            return
+        wanted = None
+        for item in (self.held, self.focus):
+            if item is None or self.on_screen and item is not self.held:
+                continue
+            x, y, r, b = item.box
+            if min(r - x, b - y) < CLOSE * size[1]:
+                continue
+            note = self.holding.note(item, now)
+            item.title = note.title
+            wanted = item, note
+        if wanted and not self.hot:
+            item, note = wanted
+            wait = self.holding.rest(note) * getattr(self.args, "stretch", 1)
+            self.inspect.start(wait, self.holding.look, frame, item, item.box)
+
     def scan(self, frame, seen, arms, old=()):
         # Only this job uses the room memory, so it needs no lock.
         room, scaled = self.room.update(self.depth(frame))
@@ -1044,9 +1086,12 @@ class Console:
         self.follow_eyes(frame, now)
         self.point(im, hands, world, now)
         self.analyze(im, frame, now)
+        self.examine(frame, items, hands, now)
         self.view.people(im, data, self.flags, now)
         if self.limit and not self.aiming and self.focus is None:
             boxes(im, items, self.limit)
+        elif self.held is not None and self.held is not self.focus:
+            boxes(im, [self.held], 1)
         self.view.pointer(im, self.pointer, self.focus, now)
         if self.note != self.message:
             self.changed = now
@@ -1055,7 +1100,7 @@ class Console:
             # The same words can be said again later.
             self.message = self.note = ""
         lines = self.message.split("   ") if self.message else []
-        for job in (self.identity, self.mask, self.update, self.range):
+        for job in (self.identity, self.mask, self.update, self.range, self.inspect):
             if job.error and (job is not self.identity or self.flags[4]):
                 lines.append(job.error)
         details = status.split("   ")
@@ -1078,10 +1123,16 @@ class Console:
         if focus is not None:
             title = focus.name
             hint = "Locked, C releases" if focus is self.pin else ""
+        elif self.held is not None and pointer is None:
+            title, hint = self.held.name, ""
         elif pointer is not None and inside(im, pointer[1]):
             title = UNKNOWN
+        shown = focus or (self.held if title is not None and pointer is None else None)
+        printed = self.holding.printed(shown)
         state = {
             "fps": fps,
+            "held": shown is not None and shown is not focus,
+            "printed": printed,
             "title": title,
             "hint": hint,
             "away": self.away and round(float(self.away), 1),

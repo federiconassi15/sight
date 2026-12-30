@@ -140,7 +140,7 @@ class View:
             side: (Steady(0.1, 0.8), Steady(0.1, 0.8)) for side in ("Left", "Right")
         }
         self.sides = {}
-        self.answer = Steady(0.25, 0.9, (None, ""))
+        self.answer = Steady(0.25, 0.9, (None, "", False))
         self.away = self.fps = None
         self.key = self.picture = None
         self.line = Fade()
@@ -261,8 +261,11 @@ class View:
         # Name and explanation change together, so they never contradict each other.
         away = state["away"]
         hint = state["hint"] if away is None else None
-        title, hint = self.answer.update(
-            (state["title"], hint), now, state["title"] is None
+        if state.get("printed"):
+            hint = f'"{state["printed"]}"'
+        held = bool(state.get("held"))
+        title, hint, held = self.answer.update(
+            (state["title"], hint, held), now, state["title"] is None
         )
         # The distance moves in steps, so its digits do not flicker.
         if away is not None and (self.away is None or abs(self.away - away) > 0.15):
@@ -274,7 +277,13 @@ class View:
             self.fps = fps
         speed = None if fps is None else round(self.fps)
         lines = tuple(state["lines"][:7])
-        return state | {"title": title, "hint": hint, "fps": speed, "lines": lines}
+        return state | {
+            "title": title,
+            "hint": hint,
+            "held": held,
+            "fps": speed,
+            "lines": lines,
+        }
 
     def panel(self, out, flags, state):
         left = 0
@@ -296,7 +305,8 @@ class View:
             text(out, b - at(68), at(36), speed, at(56), DIM, 0.42 * unit)
 
         rounded(out, a, at(58), b, at(206), CARD, at(12))
-        text(out, a + at(16), at(86), "POINTING AT", width, DIM, 0.42 * unit)
+        what = "HOLDING" if state.get("held") else "POINTING AT"
+        text(out, a + at(16), at(86), what, width, DIM, 0.42 * unit)
         title, hint = state["title"], state["hint"]
         name = title is not None and title != UNKNOWN
         color = MINT if name else WHITE if title else DIM

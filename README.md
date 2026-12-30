@@ -94,6 +94,17 @@ Over 2,000 words for everyday things. It zooms into the corners of the picture t
 
 </td>
 </tr>
+<tr>
+<td colspan="2" valign="top">
+
+### 🖐️ Knows what you hold up
+
+Hold something into the camera. Sight takes a close look, names it and reads the words printed on it, so a carton becomes *yoghurt, "Arla Yoghurt Naturell"*. A name with a question mark is a guess.
+
+`exact names come from the print` · `phones only as "iphone" or "cell phone" for now`
+
+</td>
+</tr>
 </table>
 
 > [!NOTE]
@@ -146,6 +157,9 @@ No cherry-picking. These are the current numbers and the marks they still have t
 | Something held up with the other hand, simulated | 87 % | 95 % |
 | A phone on top of the drawers, simulated | 58 % | 95 % |
 | Names something although you point out of the picture, simulated | 11 % | 0 % |
+| Something in a hand is named right once Sight has found it, photos of strangers | 77 % (108 of 140) | 95 % |
+| Names of held things shown without a question mark are right | 100 % (52 of 52) | 98 % |
+| Words read from a package are really on it, webcam quality | 98 % (117 of 120) | 95 % |
 | Large objects found / named, photos | 97 / 93 % | 95 % |
 | Small objects found / named, photos | 60 / 47 % | 95 % |
 | One finger read correctly | 91 % | 95 % |
@@ -164,6 +178,6 @@ Sight updates itself when it starts, and goes back to the last version that work
 | [Accuracy loop](loop/STATE.md) | Pass marks, scores of every round, known limits |
 | [things.txt](things.txt) | The words Sight may use for objects |
 
-**Standing on** [Gaze-LLE](https://github.com/fkryan/gazelle) and [gazelle-dinov3](https://github.com/PINTO0309/gazelle-dinov3) · [OpenCV Zoo](https://github.com/opencv/opencv_zoo) · [RTMLib](https://github.com/Tau-J/rtmlib) · [Ultralytics](https://github.com/ultralytics/ultralytics) · [One Euro Filter](https://github.com/Casiez/OneEuroFilter) · [FreiHAND](https://lmb.informatik.uni-freiburg.de/projects/freihand/). Their licenses apply to their models and data, and FreiHAND is for research and non-commercial use.
+**Standing on** [SigLIP 2](https://huggingface.co/google/siglip2-base-patch32-256) · [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) · [Gaze-LLE](https://github.com/fkryan/gazelle) and [gazelle-dinov3](https://github.com/PINTO0309/gazelle-dinov3) · [OpenCV Zoo](https://github.com/opencv/opencv_zoo) · [RTMLib](https://github.com/Tau-J/rtmlib) · [Ultralytics](https://github.com/ultralytics/ultralytics) · [One Euro Filter](https://github.com/Casiez/OneEuroFilter) · [FreiHAND](https://lmb.informatik.uni-freiburg.de/projects/freihand/). Their licenses apply to their models and data, and FreiHAND is for research and non-commercial use.
 
 <div align="center"><sub>Face ID is a toy. Never use it to unlock anything.</sub></div>
