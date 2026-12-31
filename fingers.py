@@ -44,7 +44,11 @@ class Fingers:
         )
 
     def __call__(self, seen):
-        """Log odds that thumb, index, middle, ring and little finger are open."""
+        """Log odds that thumb, index, middle, ring and little finger are open.
+
+        The sixth value is the log odds that the index finger stands out from the
+        others, also when they are only half bent.
+        """
         crop, joints = seen
         small = cv.resize(crop, (SIDE, SIDE), interpolation=cv.INTER_AREA)
         picture = small.transpose(2, 0, 1)[None].astype(np.float32)

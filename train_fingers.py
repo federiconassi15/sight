@@ -47,6 +47,23 @@ GESTURES = {
     "two_up": (0, 1, 1, 0, 0),
     "two_up_inverted": (0, 1, 1, 0, 0),
 }
+
+
+def outstanding(xyz):
+    """Whether the index finger of a measured hand reaches past the others.
+
+    People point with the others half bent, so this looks at lengths and not at bends.
+    """
+    palm = max(np.linalg.norm(xyz[9] - xyz[0]), np.linalg.norm(xyz[17] - xyz[5]))
+    reach = np.linalg.norm(xyz[[8, 12, 16, 20]] - xyz[0], axis=1) / palm
+    ahead = reach[0] - reach[1:].max()
+    length = np.linalg.norm(np.diff(xyz[5:9], axis=0), axis=1).sum()
+    straight = np.linalg.norm(xyz[8] - xyz[5]) / length
+    if ahead > 0.3 and straight > 0.92:
+        return 1
+    return 0 if ahead < 0.12 or straight < 0.85 else NONE
+
+
 COPIES = 4  # One clean and three spoiled versions of every gesture photo.
 ROUNDS = 6
 BATCH = 96
@@ -197,6 +214,7 @@ def gestures(folder, net):
     args = SimpleNamespace(cpu=True, weights=None, size=None)
     tracker = vision.load("hands", args)
     for name, fingers in GESTURES.items():
+        points = float(fingers[1] == 1 and not any(fingers[2:]))
         for n, path in enumerate(sorted((folder / "gestures" / name).glob("*.jpg"))):
             image = cv.imread(str(path))
             p = locate(tracker, image, clock)
@@ -208,7 +226,7 @@ def gestures(folder, net):
                 view = spoil(image, p, rng) if copy else (image, p)
                 found = sample(net, *view, rng)
                 if found:
-                    yield *found, fingers, 1.0
+                    yield *found, (*fingers, points), 1.0
 
 
 def measured(folder, net, count=45000):
@@ -240,7 +258,7 @@ def measured(folder, net, count=45000):
         view = spoil(image, p, rng) if n % 4 else (image, p)
         found = sample(net, *view, rng)
         if found:
-            yield *found, (thumb, *rest), 0.6
+            yield *found, (thumb, *rest, outstanding(xyz)), 0.6
 
 
 def vary(crop, rng):
@@ -280,6 +298,11 @@ def network(weights, joints):
                 *(nn.Dropout(0.2), nn.Linear(width + 128, 128), nn.SiLU()),
                 *(nn.Dropout(0.2), nn.Linear(128, 5)),
             )
+            self.lead = nn.Sequential(
+                *(nn.BatchNorm1d(width + 128), nn.Dropout(0.2)),
+                *(nn.Linear(width + 128, 96), nn.SiLU()),
+                *(nn.Dropout(0.3), nn.Linear(96, 1)),
+            )
             self.register_buffer("mean", torch.tensor(joints.mean(0)))
             self.register_buffer("scale", torch.tensor(joints.std(0) + 1e-3))
             color = torch.tensor([[0.485, 0.456, 0.406], [0.229, 0.224, 0.225]])
@@ -291,7 +314,10 @@ def network(weights, joints):
             joints = (joints - self.mean) / self.scale * (1 - unknown)
             picture = (picture / 255 - self.color[0]) / self.color[1]
             seen = self.norm(self.body.forward_features(picture).mean((2, 3)))
-            return self.head(torch.cat([seen, self.joints(joints)], 1))
+            both = torch.cat([seen, self.joints(joints)], 1)
+            # Whether the index finger stands out is learned later, without a say
+            # in what the rest of the network looks for.
+            return torch.cat([self.head(both), self.lead(both.detach())], 1)
 
     return Reader()
 
@@ -304,6 +330,11 @@ def train(rows, weights):
     crops, joints, fingers, weight = (np.array(v) for v in zip(*rows))
     fingers = fingers.astype(np.float32)
     known = np.isfinite(fingers) * weight[:, None].astype(np.float32)
+    # Pointing hands are rare. Both answers count the same in total.
+    points = known[:, 5] * (fingers[:, 5] == 1)
+    other = known[:, 5] - points
+    balance = points / points.sum() + other / other.sum()
+    known[:, 5] = balance * known[:, :5].sum() / 10
     truth = np.nan_to_num(fingers) * 0.96 + 0.02
     net = network(weights, joints)
     body = {id(p) for p in net.body.parameters()}

@@ -395,12 +395,14 @@ class Hands:
             confidence[occluded] *= 0.4
             supported = np.zeros(5, bool)
             count = None
-            odds = None
+            odds = lead = None
             if refinements:
                 xyz, label, *extra = refinements[i]
                 extra = (extra[0] if extra else None) or (None, None)
                 ray, straight = extra[:2]
                 odds = extra[2] if len(extra) > 2 else None
+                lead = track.leads(odds, now)
+                odds = None if odds is None else odds[:5]
                 if xyz is not None and np.isfinite(xyz).all():
                     xyz = track.smooth(xyz, visible, now)
                     result.behind[-1] = behind(p, xyz)
@@ -473,7 +475,14 @@ class Hands:
                 lone = single_digit(p, s, result.world.get(len(result)))
                 sign = name_sign(bits, lone)
             stretched = reaching(p, s, arms)
-            leading = digits.ahead(p, s) > digits.STANDS_OUT
+            ahead = digits.ahead(p, s)
+            leading = ahead > digits.STANDS_OUT
+            if lead is not None and lead < digits.OPEN:
+                stretched = leading = False
+            elif lead is not None and lead > digits.LEADS:
+                # A finger that looks short may point into the picture. One that is
+                # seen in full length has to stand out at least a little.
+                leading = leading or ahead == 0 or ahead > 0.1
             arm = attach(p, arms)
             # A hand on the hip or with a hidden index finger cannot point.
             unable = (
