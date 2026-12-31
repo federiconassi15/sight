@@ -34,7 +34,7 @@ class FingerTests(unittest.TestCase):
         ):
             for known in (joints, None):
                 odds = net(fingers.view(tensor, known))
-                self.assertEqual(odds.shape, (5,))
+                self.assertEqual(odds.shape, (6,))
                 self.assertTrue(np.isfinite(odds).all())
         self.assertLess(fingers.FILE.stat().st_size, 5_000_000)
 
@@ -140,6 +140,27 @@ class FingerTests(unittest.TestCase):
             got = digits.ahead(self.hand(*other), sure)
             self.assertLess(got, digits.STANDS_OUT, other)
         self.assertEqual(digits.ahead(self.hand(1, 0.4, 0.4, 0.4), 0 * sure), 0)
+
+    def shown(self, *odds):
+        p, s = pose(4)
+        xyz = np.column_stack([p, np.zeros(21)]) / 1000
+        extra = np.array([0, -1.0, 0]), np.array([0.5, 0.5, 0.5, 0.5]), np.array(odds)
+        return vision.Hands().update([(p, s)], [(xyz, (0, 0.0), extra)])
+
+    def test_a_finger_toward_the_camera_points(self):
+        unsure = 0.1, 0.6, 0.3, 0.1, 0.1
+        with patch.object(digits, "ahead", return_value=0.0):
+            self.assertEqual(self.shown(*unsure, 2.5).signs, ["Pointing"])
+            self.assertNotEqual(self.shown(*unsure, -1.0).signs, ["Pointing"])
+        # Seen in full length and not longer than the others.
+        with patch.object(digits, "ahead", return_value=-0.1):
+            self.assertNotEqual(self.shown(*unsure, 2.5).signs, ["Pointing"])
+
+    def test_an_open_hand_at_a_stretched_arm(self):
+        with patch.object(vision, "reaching", return_value=True):
+            self.assertNotEqual(self.shown(3, 4, 4, 4, 4, -3.5).signs, ["Pointing"])
+            # Many people point with a hand that is almost open.
+            self.assertEqual(self.shown(3, 2, 1, 2, 2, -1.5).signs, ["Pointing"])
 
     def test_joints_and_picture_decide_together(self):
         both = digits.together(np.array([0.9, 0.1, 0.1, 0.1]), np.array([4, -4, -4, 4]))

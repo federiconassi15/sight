@@ -132,6 +132,24 @@ Hands: finger right .91, all four .88; far 35 px hands found .82.
 Screen, real clip at Jetson timing, changes per second: target text 2.9 to 0.5, finger
 count and gesture 6.2 to 0.5. Skeleton shake 3.7 to 0.8 px.
 
+## Finger reader, sixth answer (`digits.leads`)
+
+`fingers.onnx` also says whether the index finger stands out. It was learned from measured
+hands, half bent fingers included, on top of the finished network, so the five finger answers
+did not change at all. It adds pointing only when the finger looks short in the picture or
+stands out a little, and stops the rule for stretched arms only when it is very sure.
+
+| unseen | before | now |
+|---|---|---|
+| pointing read / wrongly read, people of the HaGRID test split, 4320 crops | .883 / .023 | .951 / .021 |
+| open hands read as pointing in a simulated room, 6 seeds, 18 to 60 px | .24 | .16 |
+| pointing hands read there | .82 | .83 |
+| photos of pointing people, check half, right / wrong of 54 | 29 / 8 | 31 / 8 |
+| the same, practice half of 55 | 30 / 4 | 30 / 4 |
+
+Without those limits the photos got worse (26 / 5): many people point with an almost open
+hand, and the answer alone also fires on hands that only hang there.
+
 ## Camera detail (`sharp.py`)
 
 The camera is asked for 1920x1080 when that is as fast as 1280x720. Everything still runs on
@@ -211,9 +229,8 @@ needs 337 MB of models that never ran on a Jetson, things it is unsure of become
 
 ## Next
 
-0. Hands that are found but not read as pointing. Many remaining photos have hands of about
-   12 px, where the line in the picture is right and the arm poses disagree.
-   Train the finger reader on sharper crops too.
+0. Photos where the hand of about 12 px is found and the line in the picture is right, but
+   the arm poses disagree. Also the 8 wrong names: several come from the other hand.
 
 1. Better distances: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).

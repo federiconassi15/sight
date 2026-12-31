@@ -151,7 +151,7 @@ No cherry-picking. These are the current numbers and the marks they still have t
 
 | | Now | Goal |
 |:---|:---:|:---:|
-| Right object while pointing, photos of strangers in streets, crowds and classrooms | 54 % (29 of 54) | 95 % |
+| Right object while pointing, photos of strangers in streets, crowds and classrooms | 57 % (31 of 54) | 95 % |
 | Wrong object named on the same photos | 15 % (8 of 54) | 5 % |
 | A pointing hand is seen as pointing, small hands in room photos | 90 % | 95 % |
 | The same in simulated rooms | 73 % | 95 % |

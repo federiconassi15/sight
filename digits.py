@@ -131,6 +131,8 @@ def ahead(p, s):
 
 
 STANDS_OUT = 0.4  # From here on a hand points. Other gestures hardly ever get there.
+LEADS = 1.0  # Log odds from which the picture shows a pointing hand.
+OPEN = -2.5  # Below this the picture clearly shows something else.
 
 
 def together(straight, odds):
@@ -159,6 +161,7 @@ class Track:
     evidence: object = None
     reading: object = None
     pending: tuple = (None, 0.0)
+    lead: object = None
 
     def read(self, odds, now):
         """Fingers that are open, from the log odds of the last few frames.
@@ -187,6 +190,21 @@ class Track:
         if clear.all() or now - self.pending[1] > SETTLE:
             self.reading = found
         return self.reading
+
+    def leads(self, odds, now):
+        """Steady log odds that the index finger stands out, None when unknown."""
+        last, value = self.lead or (-1, None)
+        dt = now - last
+        if odds is not None and len(odds) > 5:
+            fresh = float(np.clip(odds[5], -LIMIT, LIMIT))
+            if value is None or not 0 < dt < 0.3:
+                value = fresh
+            else:
+                value += (1 - np.exp(-dt / MEMORY)) * (fresh - value)
+            self.lead = now, value
+        elif value is None or dt > 0.3:
+            return None
+        return value
 
     @property
     def others(self):
