@@ -245,9 +245,12 @@ def shift_boxes(before, after, boxes):
 
 
 VAGUE = {"gadget", "thing", "object", "device", "equipment"}
-CORNERS = ((0, 0), (1, 1), (1, 0), (0, 1))
-TILE = 0.58  # Share of the width and height seen in one close look.
-REMEMBER = 12  # Seconds a small find stays while the picture there is unchanged.
+# Close looks that together cover the picture. Each is enlarged for the detectors, so the
+# smaller they are the smaller the things they find, and the longer a round takes.
+COLUMNS, ROWS = 5, 3
+TILE = 0.25, 0.4  # Share of the width and height seen in one of them.
+REMEMBER = 60  # Seconds a small find stays while the picture there is unchanged.
+RECENT = 12  # The same for the careful detectors.
 
 
 def merge(found, row, sure=0.0):
@@ -318,21 +321,37 @@ def small_thing(box, shape):
 
 
 def corner(turn, shape):
-    """One of four overlapping parts that together cover the picture."""
+    """One of the overlapping parts that together cover the picture."""
     h, w = shape[:2]
-    x, y = CORNERS[turn % 4]
-    a, t = int(x * (1 - TILE) * w), int(y * (1 - TILE) * h)
-    return a, t, min(w, a + int(TILE * w) + 1), min(h, t + int(TILE * h) + 1)
+    # Steps of 7 jump around the picture and still reach all of the parts.
+    part = turn * 7 % (COLUMNS * ROWS)
+    x, y = part % COLUMNS / (COLUMNS - 1), part // COLUMNS / (ROWS - 1)
+    a, t = int(x * (1 - TILE[0]) * w), int(y * (1 - TILE[1]) * h)
+    return a, t, min(w, a + int(TILE[0] * w) + 1), min(h, t + int(TILE[1] * h) + 1)
 
 
-def looks_same(before, after, box):
-    """Whether the picture inside a box has stayed as it was."""
-    x, y, r, b = (int(v) for v in box)
-    old, new = before[y:b, x:r], after[y:b, x:r]
-    if old.shape != new.shape or min(old.shape[:2]) < 4:
+def quarter(turn, shape):
+    """One of four larger parts, for the careful detectors."""
+    h, w = shape[:2]
+    x, y = ((0, 0), (1, 1), (1, 0), (0, 1))[turn % 4]
+    a, t = int(x * 0.42 * w), int(y * 0.42 * h)
+    return a, t, min(w, a + int(0.58 * w) + 1), min(h, t + int(0.58 * h) + 1)
+
+
+def stamp_of(frame, box):
+    """A tiny copy of what is inside a box, or None when it is too small."""
+    x, y, r, b = (max(0, int(v)) for v in box)
+    part = frame[y:b, x:r]
+    if min(part.shape[:2]) < 4:
+        return None
+    return part.shape, cv.resize(part, (16, 16), interpolation=cv.INTER_AREA)
+
+
+def looks_same(before, after):
+    """Whether two such copies show the same."""
+    if before is None or after is None or before[0] != after[0]:
         return False
-    old, new = (cv.resize(v, (16, 16), interpolation=cv.INTER_AREA) for v in (old, new))
-    return float(np.mean(cv.absdiff(old, new))) < 9
+    return float(np.mean(cv.absdiff(before[1], after[1]))) < 9
 
 
 def shrink(frame):
@@ -363,7 +382,10 @@ class Objects:
         self.looks = {}  # The last careful look at each part of the picture.
         self.names = names
         self.votes = {}
-        self.close = []  # Time, picture and row of things only seen up close.
+        # Time, tiny picture, row and whether somebody pointed there, of things only
+        # seen up close.
+        self.close = []
+        self.faint = []  # Boxes that nobody pointed at and the whole picture misses.
         self.sweep = None
         self.turn = 0
         self.args = args
@@ -456,25 +478,40 @@ class Objects:
                 and row[2] > 0.45
                 or any(overlap(row[0], old[2][0]) > 0.5 for old in self.close)
             ]
+        sure = [old[2][0] for old in self.close if old[3]]
         took = monotonic() - now
         now += took
         if zoom:
             self.zoom = now + getattr(self.args, "focus_every", 0.62)
         if zoom or sweep:
-            self.sweep = now + 0.7 + 5 * took
+            # The first round is quicker, to know the room soon.
+            first = self.turn < COLUMNS * ROWS
+            self.sweep = now + (0.35 + 3 * took if first else 0.7 + 5 * took)
         a, t, c, d = crop or (0, 0, 0, 0)
         self.close = [
-            (stamp, image, row)
-            for stamp, image, row in self.close
+            (stamp, known, row, asked)
+            for stamp, known, row, asked in self.close
             if now - stamp < REMEMBER
             and not (  # Looked at again just now.
                 row[0][0] >= a and row[0][1] >= t and row[0][2] <= c and row[0][3] <= d
             )
-            and looks_same(image, frame, row[0])
-        ] + [(now, frame, row) for row in fresh]
-        for _, _, row in self.close:
+            and looks_same(known, stamp_of(frame, row[0]))
+        ] + [
+            (
+                now,
+                stamp_of(frame, row[0]),
+                row,
+                zoom or any(overlap(row[0], box) > 0.5 for box in sure),
+            )
+            for row in fresh
+        ]
+        self.faint = []
+        for _, _, row, asked in self.close:
             # The whole picture names what it sees clearly. Close looks add the rest.
-            merge(detected, row, 0.25)
+            alone = all(overlap(row[0], other[0]) <= 0.48 for other in detected)
+            if merge(detected, row, 0.25) and alone and not asked:
+                self.faint.append(row[0])
+        self.args.faint = self.faint
         return detected
 
     def joined(self, frame, focus, sweep):
@@ -490,7 +527,7 @@ class Objects:
         if sweep:
             spot = self.turn % 5
             self.turn += 1
-            crop = corner(spot - 1, frame.shape) if spot else (0, 0, w, h)
+            crop = quarter(spot - 1, frame.shape) if spot else (0, 0, w, h)
         if crop is not None:
             took = monotonic()
             a, t, c, d = crop
@@ -512,7 +549,7 @@ class Objects:
         self.looks = {
             key: look
             for key, look in self.looks.items()
-            if now - look[0] < REMEMBER and look[1].shape == small.shape
+            if now - look[0] < RECENT and look[1].shape == small.shape
         }
 
         change = {key: Change(look[1], small) for key, look in self.looks.items()}

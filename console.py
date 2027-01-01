@@ -1118,7 +1118,9 @@ class Console:
             hands, body = data.get("hands", []), data.get("body")
             return self.show(im, info.split("   "), now, hands, body, fps)
 
-        items = self.scene.update(data.get("objects", []), stamp)
+        items = self.scene.update(
+            data.get("objects", []), stamp, getattr(self.args, "faint", ())
+        )
         when, instances = getattr(self.args, "instances", (0, []))
         if now - when < 0.5:
             for o in items:

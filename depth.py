@@ -343,6 +343,14 @@ def land(depth, tip, rays, size, lens=None):
     return spots, np.where(hit, STEPS[first], np.nan)
 
 
+def heard(objects):
+    """What each object counts. People hardly ever mean what is barely visible."""
+    return np.array([FAINT if getattr(o, "faint", False) else 1.0 for o in objects])
+
+
+FAINT = 0.03  # What something counts that only a close look found, until asked for.
+
+
 def nearness(objects, spots, size):
     """Share of landing pixels each object explains, fading with distance to its box."""
     shares = np.zeros((len(objects), len(spots)))
@@ -353,6 +361,7 @@ def nearness(objects, spots, size):
         # A small object is a more likely target than the furniture around it.
         prior = 1 / (0.05 + np.sqrt(pointing.area(o.box) / (size[0] * size[1])))
         shares[i] = prior * np.exp(-0.5 * away**2) * (away < 2)
+    shares *= heard(objects)[:, None]
     return shares / np.maximum(4.0, shares.sum(0))
 
 
@@ -379,6 +388,7 @@ def fit(objects, away, tips, rays, weights, size, lens=None):
     # Seen from the fingertip a near object covers a wide angle.
     cover = np.sqrt(spread[..., 0] * spread[..., 1]) / np.maximum(far, 0.05) ** 2
     likely = np.exp(-0.5 * (miss**2 / spread).sum(2)) / cover
+    likely *= heard(objects)[:, None]
     shares = likely @ weights
     nothing = 1 / np.radians(NOTHING) ** 2
     return shares / (shares.sum() + nothing), likely.sum(0) + nothing
@@ -489,6 +499,7 @@ def glance(
     score += touch * EMPTY / (EMPTY + INSTEAD * others)
     # What the other hand holds up to the finger is hardly ever there by chance.
     score *= 1 + HELD * shown
+    score *= heard(objects)
     return score / (score.sum() + EMPTY)
 
 

@@ -150,6 +150,36 @@ stands out a little, and stops the rule for stretched arms only when it is very 
 Without those limits the photos got worse (26 / 5): many people point with an almost open
 hand, and the answer alone also fires on hands that only hang there.
 
+## Looks around the room (`tracking.corner`)
+
+The sweep for small things used 4 parts of the picture, each squeezed into the 640 pixels of
+the detectors. It now uses 15 smaller ones, which enlarges them, and remembers finds for 60 s
+instead of 12. One round takes about 15 s, the first one about half. 40 still scenes of
+1920x1080, each made of 6 COCO photos that were not used for tuning, found / named by the
+longer side in the full picture:
+
+| | 4 parts | 15 parts |
+|---|---|---|
+| 15 to 32 px (319) | .05 / .03 | .19 / .15 |
+| 32 to 64 px (553) | .15 / .11 | .30 / .25 |
+| 64 to 128 px (561) | .41 / .31 | .54 / .40 |
+| larger (459) | .75 / .57 | .76 / .58 |
+
+24 parts were hardly better. A camera with 720 lines gains almost as much (.11 / .09 to
+.30 / .25 at 32 to 64 px, practice scenes). Names without a label rose from 33 to 48 a scene,
+those looked at were nearly all real things that nobody labeled.
+
+More known things took the choice away from the right one while pointing (check photos 31 / 8
+to 29 / 12). Of 164 things on the practice photos that only these looks see, none was the
+target, of the others 9 %. So they are shown but count 0.03 (`depth.FAINT`) until a close look
+at the spot somebody points at finds them as well. Check photos then 31 / 8 as before, and
+names with the target taken out 14 to 11. The time of the looks was not measured on a Jetson.
+
+Tried on the 3D part of pointing: larger errors for the distances (`MAPS`, `NEAR`), more trust
+in the picture (`LEAST`) and a lower bar (`NOTHING`) gain at most one photo and add wrong
+names. In half of the practice photos the map puts the target nearer than the hand or far too
+deep, by 15 to 50 %, so better distances are needed, not other settings.
+
 ## Camera detail (`sharp.py`)
 
 The camera is asked for 1920x1080 when that is as fast as 1280x720. Everything still runs on
@@ -229,10 +259,13 @@ needs 337 MB of models that never ran on a Jetson, things it is unsure of become
 
 ## Next
 
-0. Photos where the hand of about 12 px is found and the line in the picture is right, but
+0. Small things are still found only 1 time in 3. The everyday detector has the right name at
+   low scores (.57 found at .08, 93 % of them named right, against .31 at .45, tight looks at
+   30 px), so several weak looks that agree could count as one sure look.
+   Photos where the hand of about 12 px is found and the line in the picture is right, but
    the arm poses disagree. Also the 8 wrong names: several come from the other hand.
 
-1. Better distances: body size and floor as a second scale. Maps are already averaged.
+1. Better distances between hand and target: body size and floor as a second scale. Maps are already averaged.
 2. Fewer names while pointing out of the picture (0.09 now, the mark is never).
 3. Exact models of phones and other things without print need a picture index of products.
 4. In work on separate branches: finger reading, update at start and speed.
