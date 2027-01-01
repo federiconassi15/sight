@@ -24,7 +24,7 @@ from extras import World
 from palms import Palms, arm_view, palm_span, same_hand
 from scene import Item, Scene
 from test_sight import pose
-from tracking import Objects, corner
+from tracking import COLUMNS, ROWS, Objects, corner
 from vision import HandFrames
 from vocabulary import THINGS
 
@@ -197,7 +197,7 @@ class SweepTests(unittest.TestCase):
 
         with patch("tracking.monotonic", lambda: clock[0]):
             found = Objects(predict, SimpleNamespace())
-            for _ in range(8):
+            for _ in range(20):
                 rows = found(frame)
                 clock[0] += 0.8
             self.assertEqual(sorted(r[0] for r in rows), sorted(small))
@@ -206,9 +206,58 @@ class SweepTests(unittest.TestCase):
             rows = found(changed)
         self.assertEqual(sorted(r[0] for r in rows), sorted(small[1:]))
 
+    def test_finds_keep_no_whole_pictures(self):
+        clock = [10.0]
+        with patch("tracking.monotonic", lambda: clock[0]):
+            found = Objects(
+                lambda im: [((50, 50, 90, 90), "cup", 0.6)], SimpleNamespace()
+            )
+            for _ in range(20):
+                found(np.zeros((720, 1280, 3), np.uint8))
+                clock[0] += 0.8
+        self.assertTrue(found.close)
+        self.assertLess(max(v[1][1].nbytes for v in found.close), 1000)
+
+    def test_a_find_is_faint_until_somebody_points_there(self):
+        clock, cup = [10.0], (100, 90, 130, 120)
+
+        def predict(im):
+            if im.shape[0] == 720:
+                return []
+            a, t = [int(v) for v in np.argwhere(im[:, :, 0] == 9)[0][::-1]]
+            return [((a, t, a + 30, t + 30), "cup", 0.6)]
+
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[90:120, 100:130] = 9
+        args = SimpleNamespace(focus=None, focus_every=0.6)
+        with patch("tracking.monotonic", lambda: clock[0]):
+            found = Objects(lambda im: predict(im) if (im == 9).any() else [], args)
+            for _ in range(20):
+                rows = found(frame)
+                clock[0] += 0.8
+            self.assertEqual([r[0] for r in rows], [cup])
+            self.assertEqual(args.faint, [cup])
+            args.focus = (80, 70, 150, 140)
+            found(frame)
+            self.assertEqual(args.faint, [])
+            # The next round over the picture does not forget that.
+            args.focus = None
+            for _ in range(20):
+                clock[0] += 0.8
+                rows = found(frame)
+        self.assertEqual([r[0] for r in rows], [cup])
+        self.assertEqual(args.faint, [])
+
+    def test_faint_things_count_little_while_pointing(self):
+        a = Item(1, (0, 0, 50, 50), "cup", 0.5, 0)
+        b = Item(2, (30, 0, 80, 50), "box", 0.5, 0, faint=True)
+        spots = np.array([[40.0, 25.0]])
+        shares = depth.nearness([a, b], spots, np.array([1280, 720]))[:, 0]
+        self.assertGreater(shares[0], 5 * shares[1])
+
     def test_corners_cover_the_picture(self):
         seen = np.zeros((720, 1280), bool)
-        for turn in range(4):
+        for turn in range(COLUMNS * ROWS):
             a, t, c, d = corner(turn, seen.shape)
             seen[t:d, a:c] = True
         self.assertTrue(seen.all())

@@ -88,7 +88,7 @@ Skeletons with shoulders, elbows and eyes, which also tell Sight where a far han
 
 ### 📦 Names objects
 
-Over 2,000 words for everyday things. It zooms into the corners of the picture to find the small ones.
+Over 2,000 words for everyday things. It looks closely at one part of the picture after the other to find the small ones.
 
 `edit things.txt to change the words`
 
@@ -164,6 +164,7 @@ No cherry-picking. These are the current numbers and the marks they still have t
 | Words read from a package are really on it, webcam quality | 98 % (117 of 120) | 95 % |
 | Large objects found / named, photos | 97 / 93 % | 95 % |
 | Small objects found / named, photos | 60 / 47 % | 95 % |
+| Small things in crowded scenes, found / named after looking around for 15 seconds | 30 / 25 % | 95 % |
 | Tiny things across the room, found / named in a single close look, 1080p camera | 35 / 30 % | 95 % |
 | One finger read correctly | 91 % | 95 % |
 

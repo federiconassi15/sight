@@ -49,6 +49,7 @@ class Item:
     scanned: float = -100
     velocity: object = None
     title: str | None = None  # The better name after a close look.
+    faint: bool = False  # Only seen in a close look that nobody asked for.
 
     def predicted(self, stamp):
         """Box moved along its recent path, never by more than half its size."""
@@ -125,7 +126,7 @@ class Scene:
                 taken.add(o.id)
         return matches
 
-    def update(self, rows, stamp):
+    def update(self, rows, stamp, faint=()):
         if stamp == self.last:
             return self.visible
         self.last = stamp
@@ -170,6 +171,7 @@ class Scene:
                 winner = o.label
             o.label = winner
             o.score = max(v for k, v in o.votes if k == winner)
+            o.faint = any(overlap(box, known) > 0.6 for known in faint)
             self.visible.append(o)
         self.tracks = self.visible.copy()
         for o in available:
